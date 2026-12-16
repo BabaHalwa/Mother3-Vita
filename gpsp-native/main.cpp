@@ -1,0 +1,353 @@
+// SPDX-License-Identifier: GPL-2.0-only
+#include "audio_output.h"
+#include "logging.h"
+
+#include <libretro.h>
+#include <vita2d.h>
+#include <zlib.h>
+#include <psp2/appmgr.h>
+#include <psp2/ctrl.h>
+#include <psp2/kernel/processmgr.h>
+#include <psp2/kernel/sysmem.h>
+#include <psp2/kernel/threadmgr.h>
+#include <psp2/power.h>
+
+#include <array>
+#include <cstdarg>
+#include <cstdint>
+#include <cstdio>
+#include <cstring>
+
+extern "C" {
+unsigned _newlib_heap_size_user = 96 * 1024 * 1024;
+extern int dynarec_enable;
+extern int _newlib_vm_size_user;
+unsigned __real_execute_arm_translate(unsigned cycles);
+int __real_sceKernelOpenVMDomain();
+}
+
+namespace {
+constexpr char directory[] = "ux0:data/mother3";
+constexpr char rom[] = "ux0:data/mother3/mother3.gba";
+constexpr char bios[] = "ux0:data/mother3/gba_bios.bin";
+constexpr char save[] = "ux0:data/mother3/mother3-gpsp.sav";
+constexpr char previous_save[] = "ux0:data/mother3/mother3-gpsp.sav.bak";
+constexpr char pending_save[] = "ux0:data/mother3/mother3-gpsp.sav.tmp";
+constexpr unsigned width = 240, height = 160;
+constexpr std::size_t save_size = 64 * 1024;
+constexpr std::uint64_t clock_hz = 16777216, frame_ticks = 280896;
+std::uint64_t translated_frames;
+SceUID vm_block = -1;
+bool vm_open;
+unsigned audio_rate;
+std::uint16_t buttons;
+bool fit_display, quit, paused, pause_changed, graphics_ready, rendered;
+vita2d_texture* texture;
+vita::AudioOutput audio;
+std::uint8_t* battery;
+std::array<std::uint8_t, save_size> saved;
+
+bool validate(const char* path, std::size_t expected_bytes, unsigned expected_crc) {
+    auto* file = std::fopen(path, "rb");
+    if (!file) {
+        std::fprintf(stderr, "Missing %s\n", path);
+        return false;
+    }
+    std::array<unsigned char, 16 * 1024> chunk;
+    uLong checksum = crc32(0, Z_NULL, 0);
+    std::size_t length = 0;
+    while (const auto n = std::fread(chunk.data(), 1, chunk.size(), file)) {
+        length += n;
+        checksum = crc32(checksum, chunk.data(), static_cast<unsigned>(n));
+        if (length > expected_bytes) break;
+    }
+    const bool ok = !std::ferror(file) && length == expected_bytes && checksum == expected_crc;
+    std::fclose(file);
+    std::fprintf(stderr, "input=%s bytes=%u crc32=%08lx valid=%u\n", path,
+                 static_cast<unsigned>(length), checksum, unsigned(ok));
+    return ok;
+}
+
+bool load_save(const char* path) {
+    auto* file = std::fopen(path, "rb");
+    if (!file) return false;
+    const bool seek_ok = std::fseek(file, 0, SEEK_END) == 0;
+    const long size = seek_ok ? std::ftell(file) : -1;
+    std::rewind(file);
+    const bool ok = (size == long(save_size) || size == long(2 * save_size)) &&
+                    std::fread(saved.data(), 1, save_size, file) == save_size;
+    std::fclose(file);
+    if (ok) {
+        std::memcpy(battery, saved.data(), save_size);
+        std::fprintf(stderr, "battery_loaded=%s\n", path);
+    } else {
+        std::fprintf(stderr, "Invalid battery save %s (%ld bytes)\n", path, size);
+    }
+    return ok;
+}
+
+void flush_save() {
+    if (std::memcmp(saved.data(), battery, save_size) == 0) return;
+    auto* file = std::fopen(pending_save, "wb");
+    bool ok = false;
+    if (file) {
+        ok = std::fwrite(battery, 1, save_size, file) == save_size;
+        ok = (std::fclose(file) == 0) && ok;
+    }
+    if (ok) {
+        SceIoStat info{};
+        if (sceIoGetstat(save, &info) >= 0) {
+            std::remove(previous_save);
+            ok = std::rename(save, previous_save) == 0;
+        }
+        if (ok) ok = std::rename(pending_save, save) == 0;
+    }
+    if (ok) std::memcpy(saved.data(), battery, save_size);
+    else vita::startup_checkpoint("battery save write failed");
+}
+
+void core_log(retro_log_level, const char* format, ...) {
+    std::va_list args;
+    va_start(args, format);
+    std::vfprintf(stderr, format, args);
+    va_end(args);
+}
+
+bool environment(unsigned command, void* data) {
+    switch (command) {
+    case RETRO_ENVIRONMENT_GET_LOG_INTERFACE:
+        static_cast<retro_log_callback*>(data)->log = core_log;
+        return true;
+    case RETRO_ENVIRONMENT_GET_SYSTEM_DIRECTORY:
+    case RETRO_ENVIRONMENT_GET_SAVE_DIRECTORY:
+        *static_cast<const char**>(data) = directory;
+        return true;
+    case RETRO_ENVIRONMENT_GET_INPUT_BITMASKS:
+        return true;
+    case RETRO_ENVIRONMENT_SET_PIXEL_FORMAT:
+        return *static_cast<retro_pixel_format*>(data) == RETRO_PIXEL_FORMAT_RGB565;
+    case RETRO_ENVIRONMENT_GET_VARIABLE_UPDATE:
+        *static_cast<bool*>(data) = false;
+        return true;
+    case RETRO_ENVIRONMENT_GET_VARIABLE: {
+        auto& variable = *static_cast<retro_variable*>(data);
+        if (!std::strcmp(variable.key, "gpsp_bios")) variable.value = "official";
+        else if (!std::strcmp(variable.key, "gpsp_drc")) variable.value = "enabled";
+        else if (!std::strcmp(variable.key, "gpsp_frameskip")) variable.value = "disabled";
+        else if (!std::strcmp(variable.key, "gpsp_boot_mode")) variable.value = "game";
+        else return false;
+        return true;
+    }
+    case RETRO_ENVIRONMENT_SET_MESSAGE:
+        std::fprintf(stderr, "gpSP: %s\n", static_cast<const retro_message*>(data)->msg);
+        return true;
+    default:
+        return false;
+    }
+}
+
+void video(const void* pixels, unsigned w, unsigned h, std::size_t pitch) {
+    if (!pixels || w != width || h != height || pitch < width * 2) return;
+    if (rendered) vita2d_wait_rendering_done();
+    auto* destination = static_cast<std::uint8_t*>(vita2d_texture_get_datap(texture));
+    const auto stride = vita2d_texture_get_stride(texture);
+    const auto* source = static_cast<const std::uint8_t*>(pixels);
+    for (unsigned y = 0; y < height; ++y)
+        std::memcpy(destination + y * stride, source + y * pitch, width * 2);
+    const float scale = fit_display ? 544.f / height : 3.f;
+    vita2d_start_drawing();
+    vita2d_clear_screen();
+    vita2d_draw_texture_scale(texture, (960 - width * scale) / 2, (544 - height * scale) / 2,
+                             scale, scale);
+    vita2d_end_drawing();
+    vita2d_swap_buffers();
+    rendered = true;
+}
+
+std::size_t audio_batch(const std::int16_t* samples, std::size_t frames) {
+    audio.push_stereo(samples, frames, audio_rate, 100);
+    return frames;
+}
+
+void audio_sample(std::int16_t left, std::int16_t right) {
+    const std::int16_t frame[]{left, right};
+    audio_batch(frame, 1);
+}
+
+void poll_input() {
+    static bool scaling_held;
+    SceCtrlData pad{};
+    buttons = 0;
+    if (sceCtrlPeekBufferPositive(0, &pad, 1) <= 0) return;
+    const auto pressed = [&](unsigned key) { return (pad.buttons & key) != 0; };
+    const auto map = [&](unsigned id, bool down) { if (down) buttons |= 1u << id; };
+    const bool triangle = pressed(SCE_CTRL_TRIANGLE);
+    if (triangle && pressed(SCE_CTRL_START) && pressed(SCE_CTRL_SELECT)) { quit = true; return; }
+    if (triangle && !scaling_held) fit_display = !fit_display;
+    scaling_held = triangle;
+    map(RETRO_DEVICE_ID_JOYPAD_A, pressed(SCE_CTRL_CROSS));
+    map(RETRO_DEVICE_ID_JOYPAD_B, pressed(SCE_CTRL_CIRCLE));
+    map(RETRO_DEVICE_ID_JOYPAD_START, pressed(SCE_CTRL_START));
+    map(RETRO_DEVICE_ID_JOYPAD_SELECT, pressed(SCE_CTRL_SELECT));
+    map(RETRO_DEVICE_ID_JOYPAD_UP, pressed(SCE_CTRL_UP) || pad.ly < 64);
+    map(RETRO_DEVICE_ID_JOYPAD_DOWN, pressed(SCE_CTRL_DOWN) || pad.ly > 192);
+    map(RETRO_DEVICE_ID_JOYPAD_LEFT, pressed(SCE_CTRL_LEFT) || pad.lx < 64);
+    map(RETRO_DEVICE_ID_JOYPAD_RIGHT, pressed(SCE_CTRL_RIGHT) || pad.lx > 192);
+    map(RETRO_DEVICE_ID_JOYPAD_L, pressed(SCE_CTRL_LTRIGGER));
+    map(RETRO_DEVICE_ID_JOYPAD_R, pressed(SCE_CTRL_RTRIGGER));
+}
+
+std::int16_t input_state(unsigned port, unsigned device, unsigned, unsigned id) {
+    if (port != 0 || device != RETRO_DEVICE_JOYPAD) return 0;
+    if (id == RETRO_DEVICE_ID_JOYPAD_MASK) return static_cast<std::int16_t>(buttons);
+    return id < 16 && (buttons & (1u << id)) != 0;
+}
+
+int power_event(int, int, int flags, void*) {
+    if (flags & (SCE_POWER_CB_APP_SUSPEND | SCE_POWER_CB_SYSTEM_SUSPEND)) {
+        paused = true;
+        pause_changed = true;
+    }
+    if (flags & (SCE_POWER_CB_APP_RESUME | SCE_POWER_CB_SYSTEM_RESUME)) {
+        paused = false;
+        pause_changed = true;
+    }
+    return 0;
+}
+
+void play() {
+    const auto callback = sceKernelCreateCallback("gpSP power", 0, power_event, nullptr);
+    const int power_slot = callback < 0 ? callback : scePowerRegisterCallback(callback);
+    if (power_slot < 0) std::fprintf(stderr, "power callback registration failed: %08x\n", unsigned(power_slot));
+    auto deadline = sceKernelGetProcessTimeWide();
+    auto log_start = deadline;
+    auto save_time = deadline;
+    auto batch_start = translated_frames;
+    unsigned frames = 0;
+    std::uint64_t fractional = 0;
+    while (!quit) {
+        sceKernelCheckCallback();
+        SceAppMgrSystemEvent event{};
+        if (sceAppMgrReceiveSystemEvent(&event) >= 0 && event.systemEvent == SCE_APPMGR_SYSTEMEVENT_ON_RESUME) {
+            paused = false;
+            pause_changed = true;
+        }
+        if (pause_changed) {
+            pause_changed = false;
+            flush_save();
+            if (paused) audio.set_enabled(false);
+            else {
+                audio.close();
+                audio.reset();
+                audio.set_enabled(true);
+                audio.open();
+            }
+            deadline = log_start = save_time = sceKernelGetProcessTimeWide();
+            batch_start = translated_frames;
+            frames = 0;
+            fractional = 0;
+            vita::startup_checkpoint(paused ? "suspended" : "resumed");
+        }
+        if (paused) { sceKernelDelayThreadCB(10000); continue; }
+
+        retro_run();
+        ++frames;
+        const auto now = sceKernelGetProcessTimeWide();
+        if (now - log_start >= 2000000) {
+            std::fprintf(stderr, "fps=%.3f arm_dynarec=%s translated_frames=%llu audio_underruns=%u audio_dropped=%u\n",
+                frames * 1000000.0 / (now - log_start), translated_frames > batch_start ? "active" : "inactive",
+                static_cast<unsigned long long>(translated_frames - batch_start), audio.underruns(), audio.dropped());
+            std::fflush(stderr);
+            log_start = now;
+            batch_start = translated_frames;
+            frames = 0;
+        }
+        if (now - save_time >= 1000000) {
+            flush_save();
+            save_time = now;
+        }
+        fractional += frame_ticks * 1000000;
+        deadline += fractional / clock_hz;
+        fractional %= clock_hz;
+        const auto after = sceKernelGetProcessTimeWide();
+        if (deadline > after) sceKernelDelayThreadCB(static_cast<unsigned>(deadline - after));
+        else if (after - deadline > 20000) deadline = after;
+    }
+    if (power_slot >= 0) scePowerUnregisterCallback(callback);
+    if (callback >= 0) sceKernelDeleteCallback(callback);
+}
+} // namespace
+
+extern "C" int getVMBlock() {
+    constexpr unsigned alignment = 1024 * 1024;
+    const unsigned size = (static_cast<unsigned>(_newlib_vm_size_user) + alignment - 1) & ~(alignment - 1);
+    vm_block = sceKernelAllocMemBlockForVM("gpSP translation cache", size);
+    std::fprintf(stderr, "gpSP VM cache bytes=%u result=%08x\n", size, unsigned(vm_block));
+    return vm_block;
+}
+
+extern "C" int __wrap_sceKernelOpenVMDomain() {
+    const int status = __real_sceKernelOpenVMDomain();
+    vm_open = status >= 0;
+    if (!vm_open) std::fprintf(stderr, "gpSP VM domain open failed: %08x\n", unsigned(status));
+    return status;
+}
+
+extern "C" unsigned __wrap_execute_arm_translate(unsigned cycles) {
+    ++translated_frames;
+    return __real_execute_arm_translate(cycles);
+}
+
+int main() {
+    vita::start_log("ux0:data/mother3/gpsp-native.log");
+    if (!validate(rom, 32 * 1024 * 1024, 0xe73b0f7d) || !validate(bios, 16384, 0x81977335)) return 1;
+    retro_set_environment(environment);
+    retro_set_video_refresh(video);
+    retro_set_audio_sample(audio_sample);
+    retro_set_audio_sample_batch(audio_batch);
+    retro_set_input_poll(poll_input);
+    retro_set_input_state(input_state);
+    retro_init();
+    const retro_game_info game{rom, nullptr, 0, nullptr};
+    const bool loaded = vm_open && retro_load_game(&game);
+    int result = 1;
+    if (loaded && dynarec_enable) {
+        retro_system_av_info info{};
+        retro_get_system_av_info(&info);
+        audio_rate = static_cast<unsigned>(info.timing.sample_rate);
+        battery = static_cast<std::uint8_t*>(retro_get_memory_data(RETRO_MEMORY_SAVE_RAM));
+        if (battery && retro_get_memory_size(RETRO_MEMORY_SAVE_RAM) >= save_size) {
+            std::memcpy(saved.data(), battery, save_size);
+            if (!load_save(save) && !load_save(previous_save) &&
+                !load_save("ux0:data/mother3/mother3.srm") && !load_save("ux0:data/mother3/mother3.sav"))
+                std::memcpy(saved.data(), battery, save_size);
+            graphics_ready = vita2d_init_advanced(64 * 1024) == 1;
+            if (graphics_ready) texture = vita2d_create_empty_texture_format(width, height, SCE_GXM_TEXTURE_FORMAT_R5G6B5);
+            if (texture && audio.open()) {
+                vita2d_set_clear_color(0xff000000u);
+                vita2d_set_vblank_wait(0);
+                vita2d_texture_set_filters(texture, SCE_GXM_TEXTURE_FILTER_POINT, SCE_GXM_TEXTURE_FILTER_POINT);
+                sceCtrlSetSamplingMode(SCE_CTRL_MODE_ANALOG);
+                std::fprintf(stderr, "gpSP ARM dynarec enabled; core_fps=%.6f source_audio_hz=%u\n",
+                             info.timing.fps, audio_rate);
+                play();
+                flush_save();
+                result = 0;
+            }
+        }
+    }
+    if (result != 0) vita::startup_checkpoint("startup failed: core, dynarec, video, audio or battery memory unavailable");
+    audio.close();
+    if (graphics_ready) {
+        vita2d_wait_rendering_done();
+        if (texture) vita2d_free_texture(texture);
+        vita2d_fini();
+    }
+    if (loaded) retro_unload_game();
+    retro_deinit();
+    if (vm_block >= 0) {
+        if (vm_open) sceKernelCloseVMDomain();
+        sceKernelFreeMemBlock(vm_block);
+    }
+    return result;
+}
