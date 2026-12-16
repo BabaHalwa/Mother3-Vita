@@ -1,0 +1,82 @@
+# Candidate generator identity and verified immutable copy source ranges.
+# Use v1.3a coverage evidence to qualify additional entry and boundary hints.
+# These ranges remain byte-identical in the v1.3 -> v1.3a patch comparison.
+[program]
+name = "MOTHER 3 (English Fan Translation v1.3a)"
+id = "A3UJ"
+load_address = 0x08000000
+size = 0x02000000
+entry_pc = 0x08000000
+static_resume_all = true
+speculative_literal_harvest = false
+aot_scan_start = 0x08000000
+aot_scan_end = 0x08140000
+codegen_shards = 64
+
+[identity]
+sha1 = "29a9a370e2996e5378ffd1220a783692bbd8a4b0"
+md5 = "0dbbd6df8d2611cd00768dc067d5a0e3"
+
+[[data_range]]
+start = 0x08000004
+end = 0x080000C0
+
+[[code_copy]]
+runtime_start = 0x03002EF0
+source_start = 0x080000FC
+size = 0x800
+name = "irq_handler_iwram"
+
+[[code_copy]]
+runtime_start = 0x03000000
+source_start = 0x0808ED80
+size = 0x400
+name = "sound_driver_iwram"
+
+[[code_copy]]
+runtime_start = 0x03005714
+source_start = 0x080566C8
+size = 0x100
+name = "oam_sort_iwram"
+
+[[code_copy]]
+runtime_start = 0x03004C14
+source_start = 0x0803D59C
+size = 0x100
+name = "field_iwram_routine"
+
+[[code_copy]]
+runtime_start = 0x03004D14
+source_start = 0x0803D5EC
+size = 0x100
+name = "field_iwram_routine_2"
+
+[[extra_func]]
+addr = 0x03002EF0
+mode = "arm"
+name = "irq_handler_iwram_entry"
+
+[[extra_func]]
+addr = 0x03003004
+mode = "arm"
+name = "irq_handler_iwram_sub"
+
+[[extra_func]]
+addr = 0x03000000
+mode = "thumb"
+name = "sound_driver_iwram_entry"
+
+[[extra_func]]
+addr = 0x03005714
+mode = "thumb"
+name = "oam_sort_iwram_entry"
+
+[[extra_func]]
+addr = 0x03004C14
+mode = "thumb"
+name = "field_iwram_routine_entry"
+
+[[extra_func]]
+addr = 0x03004D14
+mode = "thumb"
+name = "field_iwram_routine_2_entry"
