@@ -16,11 +16,12 @@ function(add_dispatch_counter needle counter)
 endfunction()
 
 add_dispatch_counter("return &ram_entry;" vita_static_ram_dispatches)
-add_dispatch_counter("g_runtime_resume_pc = entry->resume ? pc : 0u;" vita_static_table_dispatches)
+add_dispatch_counter("g_runtime_resume_pc = entry->resume ? pc : 0u;"
+    "(pc < kBiosRegionEnd ? vita_static_bios_dispatches : vita_static_table_dispatches)")
 
 set(dispatch_output "${CMAKE_CURRENT_BINARY_DIR}/runtime_arm_vita.cpp")
 file(CONFIGURE OUTPUT "${dispatch_output}" CONTENT
-     "#include <cstdint>\nstd::uint64_t vita_static_ram_dispatches = 0;\nstd::uint64_t vita_static_table_dispatches = 0;\n@dispatch_text@"
+     "#include <cstdint>\nstd::uint64_t vita_static_ram_dispatches = 0;\nstd::uint64_t vita_static_table_dispatches = 0;\nstd::uint64_t vita_static_bios_dispatches = 0;\n@dispatch_text@"
      @ONLY)
 
 get_target_property(dispatch_sources gbarecomp_armv4t SOURCES)

@@ -1,5 +1,6 @@
 #include "gba_bios.h"
 #include "logging.h"
+#include "performance.h"
 #include "runtime.h"
 #include "runtime_arm.h"
 #include "self_heal.h"
@@ -11,6 +12,7 @@
 #include <string>
 
 extern "C" const unsigned kDispatchTableLen;
+extern "C" const unsigned kBiosDispatchTableLen;
 extern "C" {
 // The pinned runtime places GbaBus and its working RAM on the main stack,
 // and holds two 32 MiB ROM buffers during startup.
@@ -19,19 +21,22 @@ unsigned _newlib_heap_size_user = 96 * 1024 * 1024;
 }
 extern std::uint64_t vita_static_ram_dispatches;
 extern std::uint64_t vita_static_table_dispatches;
+extern std::uint64_t vita_static_bios_dispatches;
 
 namespace {
 
 void report_guest() {
     static unsigned frames = 0;
     if (++frames % 120 != 0) return;
-    std::printf("guest_frames=%u guest_cycles=%llu static_table_calls=%llu "
+    std::printf("guest_frames=%u guest_cycles=%llu static_cart_hits=%llu static_bios_hits=%llu "
                 "static_ram_calls=%llu interpreter_insns=%llu distinct_misses=%u\n",
                 frames, g_runtime_cycles,
                 static_cast<unsigned long long>(vita_static_table_dispatches),
+                static_cast<unsigned long long>(vita_static_bios_dispatches),
                 static_cast<unsigned long long>(vita_static_ram_dispatches),
                 static_cast<unsigned long long>(gbarecomp::self_heal_interpreted_insns()),
                 gbarecomp::self_heal_distinct_misses());
+    std::fflush(stdout);
 }
 
 }  // namespace
@@ -50,7 +55,8 @@ int main() {
     }
 #else
     vita::start_log("ux0:data/mother3/runtime.log");
-    std::printf("Mother3 Vita | English 1.3a | static_entries=%u\n", kDispatchTableLen);
+    std::printf("Mother3 Vita | English 1.3a | cart_entries=%u bios_entries=%u\n",
+                kDispatchTableLen, kBiosDispatchTableLen);
     if (!kDispatchTableLen) {
         std::fprintf(stderr, "Missing a private static cartridge corpus for English 1.3a.\n");
         return 1;
@@ -59,6 +65,7 @@ int main() {
         std::fprintf(stderr, "Could not select static dispatch.\n");
         return 1;
     }
+    vita::configure_performance();
 #endif
 
     vita::startup_checkpoint("validating user BIOS");

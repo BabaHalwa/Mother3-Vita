@@ -48,7 +48,7 @@ set_target_properties(gbarecomp_armv4t gbarecomp_gba gbarecomp_runtime gbarecomp
 # desktop targets retain their own source selection in a separate configure.
 get_target_property(runtime_sources gbarecomp_runtime SOURCES)
 list(REMOVE_ITEM runtime_sources src/runtime/runtime.cpp src/runtime/host_window.cpp
-    src/runtime/runtime_arm_default_aborts.cpp
+    src/runtime/runtime_arm_default_aborts.cpp src/runtime/runtime_bus_bridge.cpp
     src/runtime/overlay_compile.cpp src/runtime/overlay_loader.cpp src/runtime/overlay_emit.cpp)
 set_property(TARGET gbarecomp_runtime PROPERTY SOURCES "${runtime_sources}")
 
@@ -74,8 +74,50 @@ set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${aborts_source}
 file(READ "${aborts_source}" aborts_text)
 string(REPLACE "%zu" "%u" aborts_text "${aborts_text}")
 set(vita_size_check "#include <cstddef>\n#include <type_traits>\nstatic_assert(std::is_same_v<std::size_t, unsigned int>);\n")
+set(vita_perf_include "#include \"${CMAKE_CURRENT_SOURCE_DIR}/src/vita/performance.h\"\n")
+get_target_property(gba_sources gbarecomp_gba SOURCES)
+foreach(source IN ITEMS src/gba/gba_io.cpp src/gba/gba_rtc.cpp src/gba/gba_wireless.cpp)
+    list(REMOVE_ITEM gba_sources "${source}")
+    set(path "${MOTHER3_ENGINE}/${source}")
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${path}")
+    file(READ "${path}" gba_text)
+    string(REPLACE "%zu" "%u" gba_text "${gba_text}")
+    get_filename_component(name "${source}" NAME_WE)
+    set(output "${CMAKE_CURRENT_BINARY_DIR}/${name}_vita.cpp")
+    file(CONFIGURE OUTPUT "${output}" CONTENT "@vita_size_check@@gba_text@" @ONLY)
+    list(APPEND gba_sources "${output}")
+endforeach()
+set_property(TARGET gbarecomp_gba PROPERTY SOURCES "${gba_sources}")
+string(REPLACE [[reject_strict_interpreter(entry_pc,"bridge");]]
+    [[vita::PhaseTimer bridge_timer(vita::Phase::bridge);
+    reject_strict_interpreter(entry_pc,"bridge");]] aborts_text "${aborts_text}")
+string(REPLACE [[record_and_log_miss(entry_pc, entry_thumb);]]
+    [[if (entry_pc == 0x03006d80u) {
+        if (auto* bus = gbarecomp::active_bus()) {
+            vita::check_flash_miss(bus->iwram_ptr(), bus->rom_ptr(), bus->rom_size(),
+                                   entry_thumb, g_cpu.R[14], g_cpu.R[13]);
+        }
+    }
+    record_and_log_miss(entry_pc, entry_thumb);]] aborts_text "${aborts_text}")
 set(aborts_output "${CMAKE_CURRENT_BINARY_DIR}/runtime_aborts_vita.cpp")
-file(CONFIGURE OUTPUT "${aborts_output}" CONTENT "@vita_size_check@@aborts_text@" @ONLY)
+file(CONFIGURE OUTPUT "${aborts_output}" CONTENT "@vita_size_check@@vita_perf_include@@aborts_text@" @ONLY)
+
+set(bridge_source "${MOTHER3_ENGINE}/src/runtime/runtime_bus_bridge.cpp")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${bridge_source}")
+file(READ "${bridge_source}" bridge_text)
+string(REPLACE "%zu" "%u" bridge_text "${bridge_text}")
+string(REPLACE "ppu->render_scanline(ppu->vcount(),"
+    "{\n                vita::PhaseTimer ppu_timer(vita::Phase::ppu);\n                ppu->render_scanline(ppu->vcount(),"
+    bridge_text "${bridge_text}")
+string(REPLACE "bus->pal_ptr());" "bus->pal_ptr());\n            }" bridge_text "${bridge_text}")
+string(REPLACE "++guard_unwinds;" "++guard_unwinds;\n            if (vita::perf.enabled) ++vita::perf.guard_unwinds;"
+    bridge_text "${bridge_text}")
+string(REPLACE "++forced_unwinds;" "++forced_unwinds;\n                    if (vita::perf.enabled) ++vita::perf.depth_unwinds;"
+    bridge_text "${bridge_text}")
+string(REPLACE "++stack_unwinds;" "++stack_unwinds;\n                    if (vita::perf.enabled) ++vita::perf.stack_unwinds;"
+    bridge_text "${bridge_text}")
+set(bridge_output "${CMAKE_CURRENT_BINARY_DIR}/runtime_bus_bridge_vita.cpp")
+file(CONFIGURE OUTPUT "${bridge_output}" CONTENT "@vita_size_check@@vita_perf_include@@bridge_text@" @ONLY)
 
 function(vita_startup_checkpoint anchor label)
     string(FIND "${runtime_text}" "${anchor}" offset)
@@ -95,14 +137,23 @@ vita_startup_checkpoint("bus.set_rom(rom.data(), rom.size());" "allocating cartr
 vita_startup_checkpoint("// The MP2K audio shadow re-reads" "cartridge memory ready")
 vita_startup_checkpoint("runtime_init(&bus);" "initializing CPU runtime")
 vita_startup_checkpoint("reset_recomp_cpu();" "CPU runtime initialized, resetting CPU")
-string(REPLACE "auto step_once = [&]() -> bool {" "bool first_cpu_step = true;\n    auto step_once = [&]() -> bool {"
+string(REPLACE "gba::GbaPpu ppu;" "gba::GbaPpu ppu;\n    if (vita::perf.no_raster) ppu.set_rasterization_enabled(false);"
+    runtime_text "${runtime_text}")
+string(REPLACE "auto step_once = [&]() -> bool {"
+    "bool first_cpu_step = true;\n    auto step_once = [&]() -> bool {\n        vita::PhaseTimer cpu_timer(vita::Phase::cpu);"
     runtime_text "${runtime_text}")
 string(REPLACE "const uint32_t step_pc = g_cpu.R[15] & ~1u;"
     "if (first_cpu_step) {\n            first_cpu_step = false;\n            vita::startup_checkpoint(\"first guest CPU instruction\");\n        }\n        const uint32_t step_pc = g_cpu.R[15] & ~1u;"
     runtime_text "${runtime_text}")
+string(REPLACE "auto drain_host_audio = [&]() {"
+    "auto drain_host_audio = [&]() {\n        vita::PhaseTimer audio_timer(vita::Phase::audio);"
+    runtime_text "${runtime_text}")
+string(REPLACE "if (pacer) pacer->wait_for_next_frame(banked_frames);"
+    "if (pacer) {\n                        vita::PhaseTimer sync_timer(vita::Phase::sync);\n                        pacer->wait_for_next_frame(banked_frames);\n                    }"
+    runtime_text "${runtime_text}")
 set(runtime_output "${CMAKE_CURRENT_BINARY_DIR}/runtime_vita.cpp")
 file(CONFIGURE OUTPUT "${runtime_output}" CONTENT
-    "#include \"@CMAKE_CURRENT_SOURCE_DIR@/src/vita/logging.h\"\n@vita_size_check@@runtime_text@" @ONLY)
+    "#include \"@CMAKE_CURRENT_SOURCE_DIR@/src/vita/logging.h\"\n@vita_size_check@@vita_perf_include@@runtime_text@" @ONLY)
 if(GBARECOMP_SCANLINE_IMPLEMENTATION STREQUAL "HLE")
     set_source_files_properties("${runtime_output}" TARGET_DIRECTORY gbarecomp_runtime
         PROPERTIES COMPILE_DEFINITIONS GBARECOMP_SCANLINE_HLE=1)
@@ -110,6 +161,7 @@ endif()
 target_sources(gbarecomp_runtime PRIVATE
     "${runtime_output}"
     "${aborts_output}"
+    "${bridge_output}"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/vita/overlay_disabled.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/vita/host_window.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/vita/audio_output.cpp")

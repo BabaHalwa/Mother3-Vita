@@ -1,6 +1,7 @@
 #include "host_window.h"
 
 #include "audio_output.h"
+#include "performance.h"
 #include "logging.h"
 
 #include <algorithm>
@@ -118,9 +119,14 @@ bool HostWindow::open(int, int width, int height, const char*, const char*, bool
     }
     vita::startup_checkpoint("display framebuffers ready");
     sceCtrlSetSamplingMode(SCE_CTRL_MODE_ANALOG_WIDE);
-    vita::startup_checkpoint("opening audio output");
-    vita::startup_checkpoint(host->audio.open() ? "audio output ready" : "audio output unavailable");
+    if (vita::perf.no_audio) {
+        vita::startup_checkpoint("host audio bypass active");
+    } else {
+        vita::startup_checkpoint("opening audio output");
+        vita::startup_checkpoint(host->audio.open() ? "audio output ready" : "audio output unavailable");
+    }
     host->last_report = sceKernelGetProcessTimeWide();
+    if (vita::perf.enabled) vita::perf.last = host->last_report;
     std::printf("display 960x544 pitch=%u raster=240x160 scale=3 cdram_bytes=%u\n",
                 kPitch, 2 * kBufferBytes);
     impl_ = host.release();
@@ -149,20 +155,26 @@ void HostWindow::present(const std::uint8_t* frame, unsigned width, unsigned hei
     host.last_frame = now;
     ++host.frames;
 
-    if (sceDisplayGetVcount() == host.submit_vcount) {
-        ++host.skipped;
-    } else {
-        auto* target = host.surfaces[host.next].pixels;
-        blit(target, frame);
-        meters(host, target);
-        SceDisplayFrameBuf buffer{sizeof(buffer), target, kPitch,
-                                 SCE_DISPLAY_PIXELFORMAT_A8B8G8R8, kWidth, kHeight};
-        const auto result = sceDisplaySetFrameBuf(&buffer, SCE_DISPLAY_SETBUF_NEXTFRAME);
-        if (result >= 0) {
-            host.submit_vcount = sceDisplayGetVcount();
-            host.next ^= 1u;
-        } else if (host.skipped++ == 0) {
-            std::fprintf(stderr, "display_submit error=%#x\n", static_cast<unsigned>(result));
+    if (!vita::perf.no_video) {
+        vita::PhaseTimer present_timer(vita::Phase::present);
+        if (sceDisplayGetVcount() == host.submit_vcount) {
+            ++host.skipped;
+        } else {
+            auto* target = host.surfaces[host.next].pixels;
+            {
+                vita::PhaseTimer scale_timer(vita::Phase::scale);
+                blit(target, frame);
+                meters(host, target);
+            }
+            SceDisplayFrameBuf buffer{sizeof(buffer), target, kPitch,
+                                     SCE_DISPLAY_PIXELFORMAT_A8B8G8R8, kWidth, kHeight};
+            const auto result = sceDisplaySetFrameBuf(&buffer, SCE_DISPLAY_SETBUF_NEXTFRAME);
+            if (result >= 0) {
+                host.submit_vcount = sceDisplayGetVcount();
+                host.next ^= 1u;
+            } else if (host.skipped++ == 0) {
+                std::fprintf(stderr, "display_submit error=%#x\n", static_cast<unsigned>(result));
+            }
         }
     }
 
@@ -177,6 +189,7 @@ void HostWindow::present(const std::uint8_t* frame, unsigned width, unsigned hei
                     fps, host.worst_interval_us, host.skipped, host.audio.depth(),
                     host.audio.underruns(), host.audio.dropped(), status,
                     memory.size_user, memory.size_cdram);
+        vita::log_performance(host.frames, now - host.last_report);
         host.frames = host.skipped = host.worst_interval_us = 0;
         host.last_report = now;
     }
@@ -215,7 +228,7 @@ void HostWindow::push_audio_samples(const std::int16_t* samples, std::size_t cou
     push_audio_block(samples, count, 65536);
 }
 void HostWindow::push_audio_block(const std::int16_t* samples, std::size_t count, std::uint32_t rate) {
-    if (!open_) return;
+    if (!open_ || vita::perf.no_audio) return;
     auto& host = *static_cast<Backend*>(impl_);
     host.audio.push(samples, count, rate, host.volume);
 }
