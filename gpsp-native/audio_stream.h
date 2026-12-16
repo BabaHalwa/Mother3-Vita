@@ -17,8 +17,47 @@ constexpr unsigned capacity = 4096;
 constexpr int correction_limit = 1500;
 
 using Frame = std::array<std::int16_t, 2>;
+using Block = std::array<Frame, block_frames>;
 static_assert(sizeof(Frame) == 2 * sizeof(std::int16_t));
+static_assert(sizeof(Block) == 1024);
 static_assert(std::atomic<unsigned>::is_always_lock_free);
+
+class DeviceBuffers {
+public:
+    template<typename Fill, typename Output>
+    int submit(Fill fill, Output output) {
+        if (error_ < 0) return error_;
+        auto& block = slots_[next_].block;
+        fill(block);
+        needs_drain_ = true;
+        const int result = output(block.data());
+        // This call retires the previous buffer. The newly submitted one
+        // still belongs to the device when the call returns.
+        if (result >= 0) next_ ^= 1;
+        else error_ = result;
+        return result;
+    }
+
+    template<typename Output>
+    int drain(Output output) {
+        if (!needs_drain_) return 0;
+        const int result = output(nullptr);
+        if (result >= 0) {
+            needs_drain_ = false;
+            error_ = 0;
+        } else {
+            error_ = result;
+        }
+        return result;
+    }
+
+private:
+    struct alignas(64) Slot { Block block; };
+    std::array<Slot, 2> slots_{};
+    unsigned next_ = 0;
+    int error_ = 0;
+    bool needs_drain_ = false;
+};
 
 class Ring {
 public:
@@ -47,7 +86,7 @@ public:
         write_.store(write, std::memory_order_release);
     }
 
-    bool pop(std::array<Frame, block_frames>& block) {
+    bool pop(Block& block) {
         const auto read = read_.load(std::memory_order_relaxed);
         const auto write = write_.load(std::memory_order_acquire);
         if (write - read < block_frames) return false;

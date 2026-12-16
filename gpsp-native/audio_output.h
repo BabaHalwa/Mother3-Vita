@@ -21,6 +21,7 @@ private:
 
     Ring ring_;
     Resampler resampler_;
+    DeviceBuffers device_buffers_;
     std::atomic<bool> running_{false}, paused_{false}, primed_{false};
     std::atomic<unsigned> underruns_{0}, submitted_{0};
     std::atomic<int> output_result_{0};

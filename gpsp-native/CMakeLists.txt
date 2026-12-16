@@ -20,7 +20,7 @@ target_link_libraries(mother3-gpsp PRIVATE "${core}/gpsp_libretro_vita.a" "${vit
     SceKernelThreadMgr_stub SceLibKernel_stub ScePower_stub SceSysmem_stub SceSysmodule_stub
     SceAppMgr_stub SceCommonDialog_stub m)
 vita_create_self(gpsp-eboot.bin mother3-gpsp UNSAFE)
-vita_create_vpk(mother3-gpsp.vpk M3VT00006 gpsp-eboot.bin VERSION "01.01" NAME "Mother 3 (gpSP)"
+vita_create_vpk(mother3-gpsp.vpk M3VT00006 gpsp-eboot.bin VERSION "01.02" NAME "Mother 3 (gpSP)"
     FILE "${core}/COPYING" "licenses/GPL-2.0.txt"
     FILE "${vita2d}/../LICENSE" "licenses/vita2d.txt"
     FILE "${CMAKE_CURRENT_SOURCE_DIR}/README.md" "README.md")

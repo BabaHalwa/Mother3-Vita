@@ -9,6 +9,10 @@ namespace gpsp_audio {
 
 bool AudioOutput::open(unsigned source_rate) {
     if (source_rate < 8000 || source_rate > 262144) return false;
+    if (port_ >= 0) {
+        close();
+        if (port_ >= 0) return false;
+    }
     port_ = sceAudioOutOpenPort(SCE_AUDIO_OUT_PORT_TYPE_MAIN, block_frames, output_rate,
                                SCE_AUDIO_OUT_MODE_STEREO);
     if (port_ < 0) {
@@ -65,9 +69,16 @@ void AudioOutput::close() {
         thread_ = -1;
     }
     if (port_ >= 0) {
+        const int drain = device_buffers_.drain([&](const Frame* data) {
+            return sceAudioOutOutput(port_, data);
+        });
+        if (drain < 0) {
+            std::fprintf(stderr, "audio_drain=%08x\n", static_cast<unsigned>(drain));
+            return;
+        }
         const int result = sceAudioOutReleasePort(port_);
         if (result < 0) std::fprintf(stderr, "audio_release=%08x\n", static_cast<unsigned>(result));
-        port_ = -1;
+        else port_ = -1;
     }
 }
 
@@ -77,7 +88,6 @@ int AudioOutput::run(unsigned, void* args) {
 }
 
 void AudioOutput::play() {
-    alignas(64) std::array<Frame, block_frames> block{};
     Frame last{};
     bool primed = false;
     constexpr int fade = 64;
@@ -91,25 +101,26 @@ void AudioOutput::play() {
             sceKernelDelayThread(1000);
             continue;
         }
-        if (ring_.pop(block)) {
-            if (fade_in) {
+        const int result = device_buffers_.submit([&](Block& block) {
+            if (ring_.pop(block)) {
+                if (fade_in) {
+                    for (int i = 0; i < fade; ++i)
+                        for (auto& channel : block[i]) channel = static_cast<std::int16_t>(channel * i / fade);
+                    primed_.store(true, std::memory_order_release);
+                    primed = true;
+                }
+                last = block.back();
+            } else {
+                // Preserve the partial queue and output a full fade to silence while rebuffering.
+                underruns_.fetch_add(1, std::memory_order_relaxed);
+                block.fill({});
                 for (int i = 0; i < fade; ++i)
-                    for (auto& channel : block[i]) channel = static_cast<std::int16_t>(channel * i / fade);
-                primed_.store(true, std::memory_order_release);
-                primed = true;
+                    for (unsigned channel = 0; channel < 2; ++channel)
+                        block[i][channel] = static_cast<std::int16_t>(last[channel] * (fade - i - 1) / fade);
+                primed_.store(false, std::memory_order_release);
+                primed = false;
             }
-            last = block.back();
-        } else {
-            // Preserve the partial queue and output a full fade to silence while rebuffering.
-            underruns_.fetch_add(1, std::memory_order_relaxed);
-            block.fill({});
-            for (int i = 0; i < fade; ++i)
-                for (unsigned channel = 0; channel < 2; ++channel)
-                    block[i][channel] = static_cast<std::int16_t>(last[channel] * (fade - i - 1) / fade);
-            primed_.store(false, std::memory_order_release);
-            primed = false;
-        }
-        const int result = sceAudioOutOutput(port_, block.data());
+        }, [&](const Frame* data) { return sceAudioOutOutput(port_, data); });
         output_result_.store(result, std::memory_order_relaxed);
         if (result < 0) {
             std::fprintf(stderr, "audio_output=%08x\n", static_cast<unsigned>(result));

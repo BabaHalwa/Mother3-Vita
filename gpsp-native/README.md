@@ -8,4 +8,6 @@ From WSL run `bash gpsp-native/build.sh`. This runs at most two compile jobs. Fo
 
 The audio log reports stereo frames at the source and after resampling, queue depth, clipped samples, underruns, and the audio-only rate correction. Playback starts with 2,048 frames (42.7 ms) buffered at 48 kHz. The host audio test is `c++ -O2 -std=c++17 -pthread gpsp-native/audio_test.cpp -o build-gpsp-native/audio-test && build-gpsp-native/audio-test`.
 
+The Vita audio worker alternates two 64-byte-aligned output blocks and drains the last submission before closing the port. The ownership rule is documented in [RetroArch’s Vita audio fix](https://github.com/libretro/RetroArch/commit/3df09555d4eb807728a684a16f87f7ae9a6a1120).
+
 MOTHER 3 is by Nintendo, Brownie Brown, HAL Laboratory and the original development team. The English translation is by the MOTHER 3 fan translation team. gpSP was created by Exophase and developed by notaz, davidgfnet and the gpSP/libretro contributors. Vita presentation uses libvita2d.
