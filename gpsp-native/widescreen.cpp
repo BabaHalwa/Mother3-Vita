@@ -3,7 +3,17 @@
 
 #include <algorithm>
 #include <array>
+#include <cstdio>
 #include <cstring>
+
+extern "C" {
+extern std::uint8_t ewram[], iwram[], vram[];
+extern std::uint16_t palette_ram_converted[], io_registers[], oam_ram[];
+extern std::uint32_t reg[];
+int gpsp_wide_enabled = 1;
+unsigned gpsp_wide_scanlines = 0, gpsp_wide_render_us = 0;
+std::uint16_t gpsp_wide_pixels[160 * 44]{};
+}
 
 namespace m3wide {
 namespace {
@@ -167,7 +177,263 @@ std::uint16_t blend565(unsigned front, unsigned back, unsigned a, unsigned b) {
     return static_cast<std::uint16_t>(component(11, 31) | component(5, 63) | component(0, 31));
 }
 
+Memory live_memory() { return {ewram, vram, palette_ram_converted, io_registers, oam_ram}; }
+
+bool battle(Memory memory) {
+    return (memory.io[0] & 0xc07) == 0xc00 && (memory.io[6] & 0xdf00) == 0x1d00 &&
+           (memory.io[7] & 0xdf00) == 0x1c00;
+}
+
+enum Warning : unsigned { bad_layout = 1, unsure_map = 2, clipped_map = 4, incomplete = 8, mismatch = 16 };
+struct FieldRow {
+    Layer layer;
+    const std::uint8_t* definitions = nullptr;
+    unsigned y = 160;
+    unsigned map = 0, address = 0, graphics = 0, control = 0;
+};
+std::array<FieldRow, 4> rows;
+unsigned warnings, interval_warnings, cull_added, ppu_frames;
+bool uses_field;
+unsigned map_id;
+const char* scene = "ppu-tiled";
+
+FieldRow field_row(Memory memory, unsigned bg, unsigned y) {
+    FieldRow row{};
+    row.y = y;
+    if (!bg || (memory.io[0] & 7) || battle(memory)) return row;
+    const unsigned control = memory.io[4 + bg];
+    if ((control & 0xc080) || ((control & 64) && (memory.io[38] & 255))) return row;
+    const unsigned index = bg - 1;
+    auto layer = background(memory, bg);
+    const auto* info = memory.ewram + layer_info + 4 * index;
+    const auto* scroll = memory.ewram + scroll_table + 0x38 * index;
+    layer.columns = 16 * (1 + (info[0] & 7));
+    layer.rows = 16 * (1 + ((info[0] >> 3) & 7));
+    const auto* table = memory.ewram + layer_pointers;
+    const auto address = pointer(table + 4 * index);
+    const auto next = pointer(index == 2 ? memory.ewram + graphics_pointer : table + 4 * (index + 1));
+    const unsigned bytes = 2 * layer.columns * layer.rows;
+    layer.cells = ram(memory, address, bytes);
+    const auto* definitions = ram(memory, pointer(memory.ewram + graphics_pointer), metatile_count * 8);
+    if (!definitions || !layer.cells || (next > address && next - address < bytes)) {
+        warnings |= bad_layout;
+        return row;
+    }
+    layer.loop_x = (info[0] >> 6) == 3 || (scroll[0x35] & 16);
+    layer.loop_y = (info[1] & 3) == 3 || (scroll[0x35] & 16);
+    const auto origin = [&](unsigned axis) {
+        return 16 * static_cast<std::int16_t>(word(scroll + 2 * axis)) + (word(scroll + 8 + 2 * axis) & 15);
+    };
+    layer.world_x = align_scroll(origin(0), layer.hofs);
+    layer.world_y = align_scroll(origin(1), layer.vofs);
+
+    // Confirm this is the live map, not EWRAM left over from a different
+    // scene. Partial disagreement is logged while matched layers still draw.
+    const auto evidence = [&](const Layer& candidate) {
+        unsigned exact = 0, nonempty = 0;
+        for (unsigned sample_y : {y, (y + 80) % 160}) {
+            for (unsigned x = 12; x < native_width; x += 32) {
+                const int expected = text_entry(candidate, definitions, candidate.world_x + int(x),
+                                                candidate.world_y + int(sample_y));
+                const unsigned actual = ring_entry(candidate, memory.vram, x, sample_y);
+                if (expected <= 0 && actual == 0) continue;
+                ++nonempty;
+                exact += expected > 0 && unsigned(expected) == actual;
+            }
+        }
+        return std::array<unsigned, 2>{exact, nonempty};
+    };
+    auto score = evidence(layer);
+    if (score[0] != score[1] || !score[0]) {
+        auto by_camera = layer;
+        by_camera.world_x = align_scroll(static_cast<std::int16_t>(word(memory.ewram + camera)), layer.hofs);
+        by_camera.world_y = align_scroll(static_cast<std::int16_t>(word(memory.ewram + camera + 2)), layer.vofs);
+        if (by_camera.world_x != layer.world_x || by_camera.world_y != layer.world_y) {
+            const auto other = evidence(by_camera);
+            if (other[0] > score[0]) { layer = by_camera; score = other; }
+        }
+    }
+    if (!score[0] || score[0] * 2 < score[1]) {
+        if (score[1]) warnings |= unsure_map;
+        return row;
+    }
+    if (score[0] != score[1]) warnings |= mismatch;
+    uses_field = true;
+    row.layer = layer;
+    row.definitions = definitions;
+    return row;
+}
+
+const std::uint8_t* actor_address(unsigned addr, unsigned bytes) {
+    if (addr >= 0x03000000 && addr <= 0x03008000 - bytes && !(addr & 1))
+        return iwram + 0x8000 + addr - 0x03000000;
+    return ram(live_memory(), addr, bytes);
+}
+
+struct VisibilityCall { unsigned call, returned, target, stack; bool visible; };
+// These calls are in the sprite submission path reached by draw_sprites.
+// Other calls to these overlap helpers also serve gameplay logic.
+std::array<VisibilityCall, 2> visibility{{
+    {0x08030bd2, 0x08030bd6, 0x08035820, 0, false},
+    {0x08030be4, 0x08030be8, 0x080357d0, 0, false},
+}};
+
 } // namespace
+
+extern "C" void gpsp_wide_begin() {
+    warnings = 0;
+    uses_field = false;
+    for (auto& row : rows) row.y = height;
+}
+
+extern "C" void gpsp_wide_text(unsigned bg, int start, unsigned y, unsigned count, std::uint8_t* output) {
+    if (bg >= rows.size() || y >= height || count > margin) return;
+    const auto memory = live_memory();
+    if (bg < 2 && battle(memory)) {
+        std::fill_n(output, count, std::uint8_t{0});
+        return;
+    }
+    auto& row = rows[bg];
+    // Recheck the source at each character row and after scanline scroll changes.
+    const auto hw = background(memory, bg);
+    const unsigned id = word(memory.ewram + map_number);
+    const unsigned address = bg ? pointer(memory.ewram + layer_pointers + (bg - 1) * 4) : 0;
+    const unsigned graphics = pointer(memory.ewram + graphics_pointer);
+    const unsigned control = memory.io[4 + bg];
+    const unsigned layout = control | ((memory.io[0] & 7u) << 16) | (unsigned(battle(memory)) << 19);
+    if (row.y == height || row.map != id || row.address != address || row.graphics != graphics || row.control != layout ||
+        (row.y != y && ((y & 7) == 0 || (row.definitions &&
+        (row.layer.hofs != hw.hofs || row.layer.vofs != hw.vofs))))) {
+        row = field_row(memory, bg, y);
+        row.map = id;
+        row.address = address;
+        row.graphics = graphics;
+        row.control = layout;
+    }
+    const bool bpp8 = control & 128;
+    const unsigned mosaic = (control & 64) ? memory.io[38] & 255 : 0;
+    const int mw = 256 << ((control >> 14) & 1), mh = 256 << ((control >> 15) & 1);
+    const unsigned vertical = 1 + (mosaic >> 4);
+    const int horizontal = 1 + int(mosaic & 15);
+    const bool field = row.definitions && !bpp8 && !mosaic;
+    int cached_column = -1000000, entry = 0;
+    for (unsigned i = 0; i < count; ++i) {
+        int x = start + int(i);
+        x -= wrap(x, horizontal);
+        const int tx = field ? x + row.layer.world_x : ((x + hw.hofs) & (mw - 1));
+        const int ty = field ? int(y) + row.layer.world_y : ((int(y - y % vertical) + hw.vofs) & (mh - 1));
+        const int column = tx - (tx & 7);
+        if (column != cached_column) {
+            cached_column = column;
+            if (field) {
+                entry = text_entry(row.layer, row.definitions, tx, ty);
+                if (entry < 0) warnings |= clipped_map;
+            } else {
+                const unsigned screen = ((tx >> 8) + (ty >> 8) * (mw >> 8)) * 2048u;
+                const unsigned tile = 32 * ((ty >> 3) & 31) + ((tx >> 3) & 31);
+                entry = word(memory.vram + ((hw.screen + screen + 2 * tile) & 0xffff));
+            }
+        }
+        if (entry < 0) { output[i] = 0; continue; }
+        const unsigned col = (tx & 7) ^ ((entry & 0x400) ? 7 : 0);
+        const unsigned line = (ty & 7) ^ ((entry & 0x800) ? 7 : 0);
+        const unsigned base = hw.characters + (entry & 1023) * (bpp8 ? 64 : 32);
+        if (bpp8) output[i] = memory.vram[(base + line * 8 + col) & 0xffff];
+        else {
+            const unsigned pair = memory.vram[(base + line * 4 + col / 2) & 0xffff];
+            const unsigned color = (pair >> (4 * (col & 1))) & 15;
+            output[i] = color ? ((entry >> 12) * 16 + color) : 0;
+        }
+    }
+}
+
+extern "C" void gpsp_wide_actor(unsigned pc) {
+    if (!gpsp_wide_enabled) return;
+    for (auto& entry : visibility) {
+        if (pc == entry.returned && entry.stack == reg[13]) {
+            if (entry.visible && reg[0] == 0) { reg[0] = 1; ++cull_added; }
+            entry.visible = false;
+        }
+        if (pc != entry.call) continue;
+        entry.stack = reg[13];
+        entry.visible = false;
+        const auto* rectangle = actor_address(reg[0], 8);
+        const auto* position = actor_address(reg[1], 4);
+        const auto* size = actor_address(reg[2], 4);
+        if (!rectangle || !position || !size || word(rectangle + 4) != native_width ||
+            word(rectangle + 6) != height || word(size) != 32 || word(size + 2) != 32 ||
+            !ram(live_memory(), pointer(ewram + graphics_pointer), 8)) return;
+        const int x = static_cast<std::int16_t>(word(rectangle));
+        const int y = static_cast<std::int16_t>(word(rectangle + 2));
+        const int dx = x - static_cast<std::int16_t>(word(ewram + camera));
+        const int dy = y - static_cast<std::int16_t>(word(ewram + camera + 2));
+        if (dx < -16 || dx > 16 || dy < -16 || dy > 16) return;
+        const int px = static_cast<std::int16_t>(word(position)), py = static_cast<std::int16_t>(word(position + 2));
+        if (py < y || py - int(word(size + 2)) > y + int(height)) return;
+        const int half = word(size) / 2;
+        const auto overlaps = [&](int point) {
+            return point + half >= x - int(margin) && point - half <= x + int(native_width + margin);
+        };
+        entry.visible = overlaps(px);
+        if (entry.target == 0x08035820 && (ewram[0x5c11] & 32)) {
+            unsigned actor_layer = ewram[0x5c0e] >> 6;
+            if (const auto* actor = actor_address(reg[3], 0xcc); actor && (actor[0xcb] & 128))
+                actor_layer = (actor[0xbd] >> 5) & 3;
+            if (actor_layer < 3) {
+                const int width = 256 * (1 + (ewram[layer_info + 4 * actor_layer] & 7));
+                entry.visible |= overlaps(px - width) || overlaps(px + width);
+            }
+        }
+    }
+}
+
+const char* status_name(Status status) {
+    constexpr const char* names[]{"off", "display_mode", "overlay", "invalid_memory", "map_bounds",
+                                  "tilemap_mismatch", "map_edge", "clipped_object", "seam_mismatch", "matched"};
+    return names[static_cast<unsigned>(status)];
+}
+
+const char* mode_name(Mode mode) {
+    constexpr const char* names[]{"original", "automatic", "forced"};
+    return names[static_cast<unsigned>(mode)];
+}
+
+void log_forced(unsigned long long frames, unsigned long long scanline_us, unsigned long long frontend_us) {
+    std::fprintf(stderr, "wide scene=%s map=%04x frames=%llu ppu_frames=%u ppu_us_est=%llu compositor_us=%llu actor_admitted=%u",
+                 scene, map_id, frames, ppu_frames, scanline_us, frontend_us, cull_added);
+    if (interval_warnings & bad_layout) std::fputs(" invalid_map_layout", stderr);
+    if (interval_warnings & unsure_map) std::fputs(" unconfirmed_live_map", stderr);
+    if (interval_warnings & mismatch) std::fputs(" partial_tilemap_mismatch", stderr);
+    if (interval_warnings & clipped_map) std::fputs(" outside_map_bounds", stderr);
+    if (interval_warnings & incomplete) std::fputs(" incomplete_scanline_capture", stderr);
+    std::fputc('\n', stderr);
+    interval_warnings = cull_added = ppu_frames = 0;
+}
+
+Frame Presentation::forced(const void* pixels, std::size_t pitch, Memory memory) {
+    const bool complete = gpsp_wide_scanlines == height;
+    if (!complete) warnings |= incomplete;
+    else ++ppu_frames;
+    const auto* native = static_cast<const std::uint8_t*>(pixels);
+    const auto backdrop = memory.io[0] & 128 ? std::uint16_t{0xffff} : memory.palette565[0];
+    for (unsigned y = 0; y < height; ++y) {
+        auto* out = canvas_.data() + y * wide_width;
+        const auto* strip = gpsp_wide_pixels + y * 2 * margin;
+        if (complete) {
+            std::memcpy(out, strip, 2 * margin);
+            std::memcpy(out + margin + native_width, strip + margin, 2 * margin);
+        } else {
+            std::fill_n(out, margin, backdrop);
+            std::fill_n(out + margin + native_width, margin, backdrop);
+        }
+        std::memcpy(out + margin, native + y * pitch, 2 * native_width);
+    }
+    scene = !complete ? "transition" : memory.io[0] & 128 ? "forced-blank" : uses_field ? "field" : battle(memory) ? "battle" :
+            memory.io[0] & 0xe000 ? "windowed-ppu" : memory.io[0] & 7 ? "affine-bitmap" : "tiled-ppu";
+    map_id = word(memory.ewram + map_number);
+    interval_warnings |= warnings;
+    return {canvas_.data(), wide_width, 2 * wide_width};
+}
 
 Frame Presentation::compose(bool enabled, const void* pixels, std::size_t pitch, Memory memory) {
     const Frame original{pixels, native_width, pitch};

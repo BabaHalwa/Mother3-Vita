@@ -28,12 +28,14 @@ if(GPSP_WIDESCREEN)
     set(package mother3-gpsp-wide.vpk)
     set(title M3VT00007)
     set(display_name "Mother 3 (Widescreen Test)")
+    set(app_version "01.03")
 else()
     set(package mother3-gpsp.vpk)
     set(title M3VT00006)
     set(display_name "Mother 3 (gpSP)")
+    set(app_version "01.02")
 endif()
-vita_create_vpk(${package} ${title} gpsp-eboot.bin VERSION "01.02" NAME "${display_name}"
+vita_create_vpk(${package} ${title} gpsp-eboot.bin VERSION "${app_version}" NAME "${display_name}"
     FILE "${core}/COPYING" "licenses/GPL-2.0.txt"
     FILE "${vita2d}/../LICENSE" "licenses/vita2d.txt"
     FILE "${CMAKE_CURRENT_SOURCE_DIR}/README.md" "README.md")

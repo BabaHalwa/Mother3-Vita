@@ -54,7 +54,8 @@ vita2d_texture* texture;
 #ifdef GPSP_WIDESCREEN
 vita2d_texture* wide_texture;
 m3wide::Presentation widescreen;
-bool wide_enabled;
+m3wide::Mode display_mode = m3wide::Mode::forced;
+unsigned long long extended_frames, extra_ppu_us, widescreen_us;
 #endif
 gpsp_audio::AudioOutput audio;
 std::uint8_t* battery;
@@ -163,12 +164,22 @@ void video(const void* pixels, unsigned w, unsigned h, std::size_t pitch) {
     if (!pixels || w != width || h != height || pitch < width * 2) return;
     auto* target = texture;
 #ifdef GPSP_WIDESCREEN
-    const auto view = widescreen.compose(wide_enabled && wide_texture, pixels, pitch,
-        {ewram, vram, palette_ram_converted, io_registers, oam_ram});
-    pixels = view.pixels;
-    w = view.width;
-    pitch = view.pitch;
-    if (w == m3wide::wide_width) target = wide_texture;
+    if (wide_texture && display_mode != m3wide::Mode::original) {
+        const m3wide::Memory memory{ewram, vram, palette_ram_converted, io_registers, oam_ram};
+        const auto start = sceKernelGetProcessTimeWide();
+        const bool forced = display_mode == m3wide::Mode::forced;
+        const auto view = forced ? widescreen.forced(pixels, pitch, memory)
+                                 : widescreen.compose(true, pixels, pitch, memory);
+        widescreen_us += sceKernelGetProcessTimeWide() - start;
+        if (forced) extra_ppu_us += m3wide::gpsp_wide_render_us;
+        pixels = view.pixels;
+        w = view.width;
+        pitch = view.pitch;
+        if (w == m3wide::wide_width) {
+            target = wide_texture;
+            ++extended_frames;
+        }
+    }
 #endif
     if (rendered) vita2d_wait_rendering_done();
     auto* destination = static_cast<std::uint8_t*>(vita2d_texture_get_datap(target));
@@ -210,7 +221,12 @@ void poll_input() {
 #ifdef GPSP_WIDESCREEN
     static bool wide_held;
     const bool square = pressed(SCE_CTRL_SQUARE);
-    if (square && !wide_held && wide_texture) wide_enabled = !wide_enabled;
+    if (square && !wide_held && wide_texture) {
+        display_mode = static_cast<m3wide::Mode>((unsigned(display_mode) + 1) % 3);
+        m3wide::gpsp_wide_enabled = display_mode == m3wide::Mode::forced;
+        m3wide::gpsp_wide_scanlines = m3wide::gpsp_wide_render_us = 0;
+        std::fprintf(stderr, "display_mode=%s\n", m3wide::mode_name(display_mode));
+    }
     wide_held = square;
 #endif
     map(RETRO_DEVICE_ID_JOYPAD_A, pressed(SCE_CTRL_CROSS));
@@ -276,6 +292,9 @@ void play() {
         }
         if (paused) { sceKernelDelayThreadCB(10000); continue; }
 
+#ifdef GPSP_WIDESCREEN
+        if (m3wide::gpsp_wide_enabled) m3wide::gpsp_wide_scanlines = m3wide::gpsp_wide_render_us = 0;
+#endif
         retro_run();
         audio.end_frame();
         ++frames;
@@ -286,7 +305,13 @@ void play() {
                 static_cast<unsigned long long>(translated_frames - batch_start));
             audio.log();
 #ifdef GPSP_WIDESCREEN
-            std::fprintf(stderr, "widescreen_enabled=%u field_status=%u\n", unsigned(wide_enabled), unsigned(widescreen.status()));
+            std::fprintf(stderr, "display_mode=%s ", m3wide::mode_name(display_mode));
+            if (display_mode == m3wide::Mode::forced) m3wide::log_forced(extended_frames, extra_ppu_us, widescreen_us);
+            else std::fprintf(stderr, "scene=%s map=%04x frames=%llu compositor_us=%llu validation=%s\n",
+                display_mode == m3wide::Mode::automatic ? "automatic-field" : "native-ppu",
+                unsigned(ewram[0x281e4]) | (unsigned(ewram[0x281e5]) << 8), extended_frames, widescreen_us,
+                display_mode == m3wide::Mode::original ? "off" : m3wide::status_name(widescreen.status()));
+            extended_frames = extra_ppu_us = widescreen_us = 0;
 #endif
             std::fflush(stderr);
             log_start = now;
@@ -308,6 +333,10 @@ void play() {
     if (callback >= 0) sceKernelDeleteCallback(callback);
 }
 } // namespace
+
+#ifdef GPSP_WIDESCREEN
+extern "C" unsigned gpsp_wide_clock() { return static_cast<unsigned>(sceKernelGetProcessTimeWide()); }
+#endif
 
 extern "C" int getVMBlock() {
     constexpr unsigned alignment = 1024 * 1024;
@@ -361,6 +390,11 @@ int main() {
 #ifdef GPSP_WIDESCREEN
                 wide_texture = vita2d_create_empty_texture_format(m3wide::wide_width, height, SCE_GXM_TEXTURE_FORMAT_R5G6B5);
                 if (wide_texture) vita2d_texture_set_filters(wide_texture, SCE_GXM_TEXTURE_FILTER_POINT, SCE_GXM_TEXTURE_FILTER_POINT);
+                else {
+                    display_mode = m3wide::Mode::original;
+                    m3wide::gpsp_wide_enabled = 0;
+                    vita::startup_checkpoint("wide texture allocation failed");
+                }
 #endif
                 sceCtrlSetSamplingMode(SCE_CTRL_MODE_ANALOG);
                 std::fprintf(stderr, "gpSP ARM dynarec enabled; core_fps=%.6f source_audio_hz=%u\n",

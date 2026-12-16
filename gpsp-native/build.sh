@@ -7,11 +7,20 @@ export VITASDK PATH="$VITASDK/bin:$PATH"
 revision=6d362f608b1ea758062c8a0720f921946229ecf6
 upstream="$PWD/audit-src/gpsp-hybrid"
 source="$PWD/build-gpsp-native/core"
+build=build-gpsp-native
+wide=OFF
+wide_patch=gpsp-native/prepare_wide_core.py
+if [[ ${1:-} == --wide || ${1:-} == --wide-core-only ]]; then
+    build=build-gpsp-wide
+    source="$PWD/$build/core"
+    wide=ON
+fi
 if [[ ! -f "$upstream/Makefile" ]]; then
     git clone https://github.com/libretro/gpsp.git "$upstream"
     git -C "$upstream" checkout --detach "$revision"
 fi
-if [[ ! -f "$source/.prepared" || gpsp-native/prepare_core.py -nt "$source/.prepared" ]]; then
+if [[ ! -f "$source/.prepared" || gpsp-native/prepare_core.py -nt "$source/.prepared" ||
+      ( $wide == ON && $wide_patch -nt "$source/.prepared" ) ]]; then
     mkdir -p "$source"
     if [[ -e "$upstream/.git" ]]; then
         git -C "$upstream" archive "$revision" | tar -x -C "$source"
@@ -20,16 +29,14 @@ if [[ ! -f "$source/.prepared" || gpsp-native/prepare_core.py -nt "$source/.prep
         cp -a "$upstream/." "$source/"
     fi
     python3 gpsp-native/prepare_core.py "$source"
+    if [[ $wide == ON ]]; then python3 "$wide_patch" "$source"; fi
     touch "$source/.prepared"
 fi
 make -C "$source" -j2 platform=vita HAVE_DYNAREC=1 OVERCLOCK_60FPS=0 GIT_VERSION=\"${revision:0:7}\"
-if [[ ${1:-} == --core-only ]]; then exit 0; fi
+if [[ ${1:-} == --core-only || ${1:-} == --wide-core-only ]]; then exit 0; fi
 if [[ ! -f audit-src/libvita2d/libvita2d/libvita2d.a ]]; then
     make -C audit-src/libvita2d/libvita2d -j2
 fi
-build=build-gpsp-native
-wide=OFF
-if [[ ${1:-} == --wide ]]; then build=build-gpsp-wide; wide=ON; fi
 cmake -S gpsp-native -B "$build" -G Ninja -DCMAKE_BUILD_TYPE=Release \
     -DCMAKE_TOOLCHAIN_FILE="$VITASDK/share/vita.toolchain.cmake" \
     -DGPSP_CORE_DIR="$source" -DGPSP_WIDESCREEN="$wide"
