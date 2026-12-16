@@ -81,17 +81,53 @@ addr = 0x03004D14
 mode = "thumb"
 name = "field_iwram_routine_2_entry"
 
-# Verified in v1.3a: the music callback is entered indirectly. The other
-# reported PCs in this routine are continuations, not independent functions.
+# Verified v1.3a instruction boundaries. Seed only the indirect entry and
+# observed continuations. A dense resume range made the finder walk interior
+# halfwords as roots, producing overlapping bodies and unaligned Thumb PCs.
 [[extra_func]]
 addr = 0x0808F358
 mode = "thumb"
 name = "MPlayMain"
 
-[[resume_range]]
-start = 0x0808F358
-end = 0x0808F5C4 # Exclusive. The shared BX r3 veneer has its own entry.
+[[extra_func]]
+addr = 0x0808F374
 mode = "thumb"
+
+[[extra_func]]
+addr = 0x0808F398
+mode = "thumb"
+
+[[extra_func]]
+addr = 0x0808F3E8
+mode = "thumb"
+
+[[extra_func]]
+addr = 0x0808F406
+mode = "thumb"
+
+[[extra_func]]
+addr = 0x0808F448
+mode = "thumb"
+
+[[extra_func]]
+addr = 0x0808F464
+mode = "thumb"
+
+[[extra_func]]
+addr = 0x0808F51E
+mode = "thumb"
+
+[[extra_func]]
+addr = 0x0808F546
+mode = "thumb"
+
+[[exclude_func]]
+addr = 0x0808F373
+reason = "Unaligned false Thumb root inside MPlayMain"
+
+[[exclude_func]]
+addr = 0x0808F569
+reason = "Unaligned false Thumb root inside MPlayMain"
 
 # MPlayJumpTableCopy loads this address at 0x0808F198 and copies 36 words.
 [[jump_table]]
@@ -99,5 +135,6 @@ addr = 0x0811997C
 stride = 4
 count = 36
 format = "abs32"
-entries_mode = "thumb"
+# The absolute words carry the Thumb bit. Auto strips it before discovery.
+entries_mode = "auto"
 name = "MPlayJumpTableTemplate"

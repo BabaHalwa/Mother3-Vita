@@ -1,67 +1,57 @@
 #include "host_window.h"
 
 #include "audio_output.h"
+#include "gpu_ppu.h"
+#include "raster_worker.h"
 #include "performance.h"
 #include "logging.h"
 
 #include <algorithm>
 #include <array>
 #include <cstdio>
-#include <cstring>
 #include <memory>
 
 #include <psp2/ctrl.h>
 #include <psp2/display.h>
 #include <psp2/kernel/processmgr.h>
 #include <psp2/kernel/sysmem.h>
+#include <vita2d.h>
 
 namespace gbarecomp {
 namespace {
 
 constexpr unsigned kWidth = 960;
 constexpr unsigned kHeight = 544;
-constexpr unsigned kPitch = 1024;
 constexpr unsigned kGameWidth = 240;
 constexpr unsigned kGameHeight = 160;
 constexpr unsigned kScale = 3;
 constexpr unsigned kLeft = (kWidth - kGameWidth * kScale) / 2;
 constexpr unsigned kTop = (kHeight - kGameHeight * kScale) / 2;
-constexpr unsigned kAlignment = 256 * 1024;
-constexpr unsigned kBufferBytes =
-    (kPitch * kHeight * sizeof(std::uint32_t) + kAlignment - 1) & ~(kAlignment - 1);
-
-struct Surface {
-    int uid = -1;
-    std::uint32_t* pixels = nullptr;
-
-    ~Surface() {
-        if (uid >= 0) sceKernelFreeMemBlock(uid);
-    }
-
-    bool allocate() {
-        uid = sceKernelAllocMemBlock("gba-display", SCE_KERNEL_MEMBLOCK_TYPE_USER_CDRAM_RW,
-                                     kBufferBytes, nullptr);
-        void* base = nullptr;
-        if (uid < 0 || sceKernelGetMemBlockBase(uid, &base) < 0 || !base) return false;
-        pixels = static_cast<std::uint32_t*>(base);
-        std::fill_n(pixels, kPitch * kHeight, 0xff000000u);
-        return true;
-    }
-};
-
 struct Backend {
-    Surface surfaces[2];
+    vita2d_texture* texture = nullptr;
+    bool graphics_ready = false;
+    bool frame_pending = false;
     vita::AudioOutput audio;
-    unsigned next = 0;
     int submit_vcount = -1;
     unsigned frames = 0;
     unsigned skipped = 0;
+    unsigned gpu_frames = 0;
+    unsigned software_frames = 0;
     unsigned worst_interval_us = 0;
     std::uint64_t last_frame = 0;
     std::uint64_t last_report = 0;
     int volume = 100;
     bool overlay = false;
     bool select_latch = false;
+
+    ~Backend() {
+        if (!graphics_ready) return;
+        vita2d_wait_rendering_done();
+        vita::raster_worker::close();
+        vita::gpu_ppu::close();
+        if (texture) vita2d_free_texture(texture);
+        vita2d_fini();
+    }
 };
 
 std::uint32_t rgb(const std::uint8_t* p) {
@@ -69,34 +59,29 @@ std::uint32_t rgb(const std::uint8_t* p) {
         | (std::uint32_t(p[2]) << 16);
 }
 
-void blit(std::uint32_t* target, const std::uint8_t* source) {
-    std::array<std::uint32_t, kGameWidth * kScale> scanline;
+void upload(vita2d_texture* texture, const std::uint8_t* source) {
+    auto* pixels = static_cast<std::uint32_t*>(vita2d_texture_get_datap(texture));
+    const auto pitch = vita2d_texture_get_stride(texture) / sizeof(*pixels);
     for (unsigned y = 0; y < kGameHeight; ++y) {
+        auto* row = pixels + y * pitch;
         for (unsigned x = 0; x < kGameWidth; ++x, source += 3) {
-            const auto pixel = rgb(source);
-            scanline[3 * x] = scanline[3 * x + 1] = scanline[3 * x + 2] = pixel;
-        }
-        auto* row = target + (kTop + kScale * y) * kPitch + kLeft;
-        for (unsigned repeat = 0; repeat < kScale; ++repeat, row += kPitch) {
-            std::memcpy(row, scanline.data(), sizeof(scanline));
+            row[x] = rgb(source);
         }
     }
 }
 
-void meters(const Backend& host, std::uint32_t* pixels) {
+void meters(const Backend& host) {
+    if (!host.overlay) return;
     // Three bars in the top border: worst frame interval (ms), audio
     // queue duration (ms), and count of audio underruns.
     constexpr std::array colors{0xff40d0ffu, 0xff30d080u, 0xff5040ffu};
     const std::array values{host.worst_interval_us / 1000, host.audio.depth() / 48,
                             host.audio.underruns()};
     for (unsigned i = 0; i < colors.size(); ++i) {
-        const auto width = host.overlay ? std::min(60u, values[i]) * 4u : 0u;
-        const auto background = host.overlay ? 0xff181818u : 0xff000000u;
-        for (unsigned y = 0; y < 4; ++y) {
-            auto* row = pixels + (5 + 7 * i + y) * kPitch + kLeft;
-            std::fill_n(row, width, colors[i]);
-            std::fill_n(row + width, 240 - width, background);
-        }
+        const auto width = std::min(60u, values[i]) * 4u;
+        const float y = 5 + 7 * i;
+        vita2d_draw_rectangle(kLeft, y, 240, 4, 0xff181818u);
+        if (width) vita2d_draw_rectangle(kLeft, y, width, 4, colors[i]);
     }
 }
 
@@ -109,15 +94,28 @@ bool HostWindow::is_available() { return true; }
 bool HostWindow::open(int, int width, int height, const char*, const char*, bool, bool, bool, bool) {
     if (open_) return width == kGameWidth && height == kGameHeight;
     if (width != kGameWidth || height != kGameHeight) return false;
-    vita::startup_checkpoint("allocating display framebuffers");
     auto host = std::make_unique<Backend>();
-    for (auto& surface : host->surfaces) {
-        if (!surface.allocate()) {
-            std::fprintf(stderr, "display framebuffer allocation failed\n");
+    if (!vita::perf.no_video) {
+        vita::startup_checkpoint("initializing GXM display");
+        if (vita2d_init_advanced(vita::gpu_ppu::kVertexPoolBytes) != 1) {
+            std::fprintf(stderr, "vita2d initialization failed\n");
             return false;
         }
+        host->graphics_ready = true;
+        host->texture = vita2d_create_empty_texture(kGameWidth, kGameHeight);
+        if (!host->texture) {
+            std::fprintf(stderr, "game texture allocation failed\n");
+            return false;
+        }
+        vita2d_set_clear_color(0xff000000u);
+        vita2d_set_vblank_wait(0);
+        vita2d_texture_set_filters(host->texture, SCE_GXM_TEXTURE_FILTER_POINT,
+                                  SCE_GXM_TEXTURE_FILTER_POINT);
+        vita::startup_checkpoint(vita::gpu_ppu::open() ? "GXM tile PPU available" : "software PPU active");
+        vita::startup_checkpoint(vita::raster_worker::open() ?
+            "software PPU worker available" : "synchronous software PPU active");
+        vita::startup_checkpoint("GXM display ready");
     }
-    vita::startup_checkpoint("display framebuffers ready");
     sceCtrlSetSamplingMode(SCE_CTRL_MODE_ANALOG_WIDE);
     if (vita::perf.no_audio) {
         vita::startup_checkpoint("host audio bypass active");
@@ -127,8 +125,8 @@ bool HostWindow::open(int, int width, int height, const char*, const char*, bool
     }
     host->last_report = sceKernelGetProcessTimeWide();
     if (vita::perf.enabled) vita::perf.last = host->last_report;
-    std::printf("display 960x544 pitch=%u raster=240x160 scale=3 cdram_bytes=%u\n",
-                kPitch, 2 * kBufferBytes);
+    std::printf("display 960x544 raster=240x160 scale=3 backend=vita2d video_bypassed=%d\n",
+                vita::perf.no_video);
     impl_ = host.release();
     open_ = true;
     return true;
@@ -136,8 +134,6 @@ bool HostWindow::open(int, int width, int height, const char*, const char*, bool
 
 void HostWindow::close() {
     if (!open_) return;
-    sceDisplaySetFrameBuf(nullptr, SCE_DISPLAY_SETBUF_NEXTFRAME);
-    sceDisplayWaitVblankStart();
     delete static_cast<Backend*>(impl_);
     impl_ = nullptr;
     open_ = false;
@@ -160,21 +156,30 @@ void HostWindow::present(const std::uint8_t* frame, unsigned width, unsigned hei
         if (sceDisplayGetVcount() == host.submit_vcount) {
             ++host.skipped;
         } else {
-            auto* target = host.surfaces[host.next].pixels;
+            const bool native = vita::gpu_ppu::ready();
+            if (host.frame_pending) {
+                vita::PhaseTimer sync_timer(vita::Phase::sync);
+                vita2d_wait_rendering_done();
+            }
             {
                 vita::PhaseTimer scale_timer(vita::Phase::scale);
-                blit(target, frame);
-                meters(host, target);
+                if (native) vita::gpu_ppu::upload();
+                else upload(host.texture, frame);
             }
-            SceDisplayFrameBuf buffer{sizeof(buffer), target, kPitch,
-                                     SCE_DISPLAY_PIXELFORMAT_A8B8G8R8, kWidth, kHeight};
-            const auto result = sceDisplaySetFrameBuf(&buffer, SCE_DISPLAY_SETBUF_NEXTFRAME);
-            if (result >= 0) {
-                host.submit_vcount = sceDisplayGetVcount();
-                host.next ^= 1u;
-            } else if (host.skipped++ == 0) {
-                std::fprintf(stderr, "display_submit error=%#x\n", static_cast<unsigned>(result));
+            vita2d_start_drawing();
+            vita2d_clear_screen();
+            if (native) {
+                vita::gpu_ppu::draw();
+                ++host.gpu_frames;
+            } else {
+                vita2d_draw_texture_scale(host.texture, kLeft, kTop, kScale, kScale);
+                ++host.software_frames;
             }
+            meters(host);
+            vita2d_end_drawing();
+            vita2d_swap_buffers();
+            host.frame_pending = true;
+            host.submit_vcount = sceDisplayGetVcount();
         }
     }
 
@@ -183,14 +188,17 @@ void HostWindow::present(const std::uint8_t* frame, unsigned width, unsigned hei
         memory.size = sizeof(memory);
         const auto status = sceKernelGetFreeMemorySize(&memory);
         const auto fps = host.frames * 1000000.0 / (now - host.last_report);
-        std::printf("host_fps=%.3f worst_interval_us=%u display_skips=%u "
+        std::fprintf(stderr, "host_fps=%.3f worst_interval_us=%u display_skips=%u "
                     "audio_queue=%u audio_underruns=%u audio_dropped=%u "
-                    "mem_status=%d free_user=%d free_cdram=%d\n",
+                    "mem_status=%d free_user=%d free_cdram=%d gpu_ppu_frames=%u software_ppu_frames=%u\n",
                     fps, host.worst_interval_us, host.skipped, host.audio.depth(),
                     host.audio.underruns(), host.audio.dropped(), status,
-                    memory.size_user, memory.size_cdram);
+                    memory.size_user, memory.size_cdram, host.gpu_frames, host.software_frames);
         vita::log_performance(host.frames, now - host.last_report);
+        vita::gpu_ppu::log_stats();
+        vita::raster_worker::log_stats();
         host.frames = host.skipped = host.worst_interval_us = 0;
+        host.gpu_frames = host.software_frames = 0;
         host.last_report = now;
     }
 }

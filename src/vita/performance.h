@@ -1,5 +1,7 @@
 #pragma once
 
+#include "cpu_profile.h"
+
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -40,9 +42,9 @@ inline void configure_performance() {
     perf.no_raster = sceIoGetstat("ux0:data/mother3/bench-no-raster", &stat) >= 0;
     perf.no_video = perf.no_raster || sceIoGetstat("ux0:data/mother3/bench-no-video", &stat) >= 0;
     perf.no_audio = sceIoGetstat("ux0:data/mother3/bench-no-audio", &stat) >= 0;
-    perf.enabled = perf.no_video || perf.no_audio ||
-        sceIoGetstat("ux0:data/mother3/perf", &stat) >= 0;
+    perf.enabled = true;
     if (perf.enabled) {
+        cpu_profile::start();
         perf.last = sceKernelGetProcessTimeWide();
         std::fprintf(stderr, "[perf] no_video=%d no_raster=%d no_audio=%d\n",
                      perf.no_video, perf.no_raster, perf.no_audio);
@@ -81,6 +83,7 @@ inline void log_performance(unsigned frames, std::uint64_t elapsed_us) {
                  perf.depth_unwinds, perf.stack_unwinds);
     perf.usec.fill(0);
     perf.guard_unwinds = perf.depth_unwinds = perf.stack_unwinds = 0;
+    cpu_profile::log();
     std::fflush(stderr);
 }
 

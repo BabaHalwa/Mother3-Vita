@@ -66,6 +66,11 @@ int main() {
         return 1;
     }
     vita::configure_performance();
+    SceIoStat pip_override{};
+    if (sceIoGetstat("ux0:data/mother3/bench-no-present-in-place", &pip_override) >= 0) {
+        setenv("GBARECOMP_PRESENT_IN_PLACE", "0", 1);
+        vita::startup_checkpoint("present-in-place bypass active");
+    }
 #endif
 
     vita::startup_checkpoint("validating user BIOS");

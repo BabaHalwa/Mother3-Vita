@@ -2,6 +2,7 @@
 /rom/
 /bios/
 /private/
+/logs/
 /build*/
 /upstream/
 /out/
