@@ -18,9 +18,13 @@ private/modern-hle/bench/gpsp "$fixture" --reference
 cmake -S modern/benchmark -B build-modern-bench-old -G Ninja \
     -DCMAKE_BUILD_TYPE=Release -DOLD_RUNTIME=ON
 old_result=0
+bench="$PWD/private/modern-hle/bench"
+old_runner="$PWD/build-modern-bench-old/fixture"
+modern_runner="$PWD/build-modern-bench-host/fixture"
 if cmake --build build-modern-bench-old --parallel 2; then
-    build-modern-bench-old/fixture --rom "$fixture" --bios "${1:-$PWD/rom/gba_bios.bin}" \
-        --bios-hle --bios-skip-intro --frames 10 || old_result=$?
+    legacy_bios=$(realpath "${1:-$PWD/rom/gba_bios.bin}")
+    (cd "$bench" && "$old_runner" --rom "$fixture" --bios "$legacy_bios" \
+        --bios-hle --bios-skip-intro --frames 10) || old_result=$?
 else
     old_result=$?
 fi
@@ -28,5 +32,5 @@ fi
 cmake -S modern/benchmark -B build-modern-bench-host -G Ninja -DCMAKE_BUILD_TYPE=Release \
     -DGBARECOMP_TOMLPP_INCLUDE_DIR="$PWD/audit-src/tomlplusplus"
 cmake --build build-modern-bench-host --parallel 2
-build-modern-bench-host/fixture --rom "$fixture" --bios "" --bios-skip-intro --frames 10
+(cd "$bench" && "$modern_runner" --rom "$fixture" --bios "" --bios-skip-intro --frames 10)
 exit "$old_result"
