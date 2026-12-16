@@ -43,7 +43,7 @@ unsigned audio_rate;
 std::uint16_t buttons;
 bool fit_display, quit, paused, pause_changed, graphics_ready, rendered;
 vita2d_texture* texture;
-vita::AudioOutput audio;
+gpsp_audio::AudioOutput audio;
 std::uint8_t* battery;
 std::array<std::uint8_t, save_size> saved;
 
@@ -165,7 +165,7 @@ void video(const void* pixels, unsigned w, unsigned h, std::size_t pitch) {
 }
 
 std::size_t audio_batch(const std::int16_t* samples, std::size_t frames) {
-    audio.push_stereo(samples, frames, audio_rate, 100);
+    audio.push(samples, frames);
     return frames;
 }
 
@@ -235,12 +235,10 @@ void play() {
         if (pause_changed) {
             pause_changed = false;
             flush_save();
-            if (paused) audio.set_enabled(false);
+            if (paused) audio.pause();
             else {
                 audio.close();
-                audio.reset();
-                audio.set_enabled(true);
-                audio.open();
+                audio.open(audio_rate);
             }
             deadline = log_start = save_time = sceKernelGetProcessTimeWide();
             batch_start = translated_frames;
@@ -251,12 +249,14 @@ void play() {
         if (paused) { sceKernelDelayThreadCB(10000); continue; }
 
         retro_run();
+        audio.end_frame();
         ++frames;
         const auto now = sceKernelGetProcessTimeWide();
         if (now - log_start >= 2000000) {
-            std::fprintf(stderr, "fps=%.3f arm_dynarec=%s translated_frames=%llu audio_underruns=%u audio_dropped=%u\n",
+            std::fprintf(stderr, "fps=%.3f arm_dynarec=%s translated_frames=%llu\n",
                 frames * 1000000.0 / (now - log_start), translated_frames > batch_start ? "active" : "inactive",
-                static_cast<unsigned long long>(translated_frames - batch_start), audio.underruns(), audio.dropped());
+                static_cast<unsigned long long>(translated_frames - batch_start));
+            audio.log();
             std::fflush(stderr);
             log_start = now;
             batch_start = translated_frames;
@@ -323,7 +323,7 @@ int main() {
                 std::memcpy(saved.data(), battery, save_size);
             graphics_ready = vita2d_init_advanced(64 * 1024) == 1;
             if (graphics_ready) texture = vita2d_create_empty_texture_format(width, height, SCE_GXM_TEXTURE_FORMAT_R5G6B5);
-            if (texture && audio.open()) {
+            if (texture && audio.open(audio_rate)) {
                 vita2d_set_clear_color(0xff000000u);
                 vita2d_set_vblank_wait(0);
                 vita2d_texture_set_filters(texture, SCE_GXM_TEXTURE_FILTER_POINT, SCE_GXM_TEXTURE_FILTER_POINT);
