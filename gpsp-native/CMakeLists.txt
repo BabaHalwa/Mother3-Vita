@@ -6,7 +6,9 @@ if(NOT VITA)
 endif()
 set(CMAKE_CXX_STANDARD 17)
 include("$ENV{VITASDK}/share/vita.cmake")
-set(core "${CMAKE_BINARY_DIR}/core")
+set(GPSP_CORE_DIR "${CMAKE_BINARY_DIR}/core" CACHE PATH "Prepared gpSP build directory")
+set(core "${GPSP_CORE_DIR}")
+option(GPSP_WIDESCREEN "Build the separate experimental widescreen app" OFF)
 set(vita2d "${CMAKE_CURRENT_SOURCE_DIR}/../audit-src/libvita2d/libvita2d")
 set(vita "${CMAKE_CURRENT_SOURCE_DIR}/../src/vita")
 find_package(ZLIB REQUIRED)
@@ -20,7 +22,18 @@ target_link_libraries(mother3-gpsp PRIVATE "${core}/gpsp_libretro_vita.a" "${vit
     SceKernelThreadMgr_stub SceLibKernel_stub ScePower_stub SceSysmem_stub SceSysmodule_stub
     SceAppMgr_stub SceCommonDialog_stub m)
 vita_create_self(gpsp-eboot.bin mother3-gpsp UNSAFE)
-vita_create_vpk(mother3-gpsp.vpk M3VT00006 gpsp-eboot.bin VERSION "01.02" NAME "Mother 3 (gpSP)"
+if(GPSP_WIDESCREEN)
+    target_sources(mother3-gpsp PRIVATE widescreen.cpp)
+    target_compile_definitions(mother3-gpsp PRIVATE GPSP_WIDESCREEN)
+    set(package mother3-gpsp-wide.vpk)
+    set(title M3VT00007)
+    set(display_name "Mother 3 (Widescreen Test)")
+else()
+    set(package mother3-gpsp.vpk)
+    set(title M3VT00006)
+    set(display_name "Mother 3 (gpSP)")
+endif()
+vita_create_vpk(${package} ${title} gpsp-eboot.bin VERSION "01.02" NAME "${display_name}"
     FILE "${core}/COPYING" "licenses/GPL-2.0.txt"
     FILE "${vita2d}/../LICENSE" "licenses/vita2d.txt"
     FILE "${CMAKE_CURRENT_SOURCE_DIR}/README.md" "README.md")

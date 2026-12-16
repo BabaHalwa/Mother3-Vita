@@ -10,4 +10,8 @@ The audio log reports stereo frames at the source and after resampling, queue de
 
 The Vita audio worker alternates two 64-byte-aligned output blocks and drains the last submission before closing the port. The ownership rule is documented in [RetroArch’s Vita audio fix](https://github.com/libretro/RetroArch/commit/3df09555d4eb807728a684a16f87f7ae9a6a1120).
 
+Run `bash gpsp-native/build.sh --wide` for `build-gpsp-wide/mother3-gpsp-wide.vpk` (`M3VT00007`). Square toggles 284×160 scenery expansion, which is off at boot. It requires a match between the v1.3a field's decoded metatiles and its live VRAM tilemaps, then checks both seams against gpSP's framebuffer. Menus, active windows or mosaic, unsupported effects, clipped foreground objects, and unverified map edges fall back to 240×160. The normal screen area is copied unchanged. Saves use the same raw battery file as the stable app.
+
+The read-only field layout was checked with live v1.3a snapshots using camera `0x02001004`, layer info `0x02005C1C`, layer pointers `0x02005C5C`, metatile pointer `0x02009C88`, scroll table `0x0200B4B0`, and map ID `0x020281E4`. The actor overlap tests at `0x080357D0` and `0x08035820` are candidates for later culling work. This implementation does not hook them. The [upstream widescreen design](https://github.com/josiahg2502-glitch/Mother3Recomp/blob/master/src/m3_widescreen.cpp) informed the field layout and VRAM validation approach.
+
 MOTHER 3 is by Nintendo, Brownie Brown, HAL Laboratory and the original development team. The English translation is by the MOTHER 3 fan translation team. gpSP was created by Exophase and developed by notaz, davidgfnet and the gpSP/libretro contributors. Vita presentation uses libvita2d.

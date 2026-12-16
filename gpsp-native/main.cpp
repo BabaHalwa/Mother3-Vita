@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: GPL-2.0-only
 #include "audio_output.h"
 #include "logging.h"
+#ifdef GPSP_WIDESCREEN
+#include "widescreen.h"
+#endif
 
 #include <libretro.h>
 #include <vita2d.h>
@@ -12,6 +15,7 @@
 #include <psp2/kernel/threadmgr.h>
 #include <psp2/power.h>
 
+#include <algorithm>
 #include <array>
 #include <cstdarg>
 #include <cstdint>
@@ -24,6 +28,10 @@ extern int dynarec_enable;
 extern int _newlib_vm_size_user;
 unsigned __real_execute_arm_translate(unsigned cycles);
 int __real_sceKernelOpenVMDomain();
+#ifdef GPSP_WIDESCREEN
+extern std::uint8_t ewram[], vram[];
+extern std::uint16_t palette_ram_converted[], io_registers[], oam_ram[];
+#endif
 }
 
 namespace {
@@ -43,6 +51,11 @@ unsigned audio_rate;
 std::uint16_t buttons;
 bool fit_display, quit, paused, pause_changed, graphics_ready, rendered;
 vita2d_texture* texture;
+#ifdef GPSP_WIDESCREEN
+vita2d_texture* wide_texture;
+m3wide::Presentation widescreen;
+bool wide_enabled;
+#endif
 gpsp_audio::AudioOutput audio;
 std::uint8_t* battery;
 std::array<std::uint8_t, save_size> saved;
@@ -148,16 +161,25 @@ bool environment(unsigned command, void* data) {
 
 void video(const void* pixels, unsigned w, unsigned h, std::size_t pitch) {
     if (!pixels || w != width || h != height || pitch < width * 2) return;
+    auto* target = texture;
+#ifdef GPSP_WIDESCREEN
+    const auto view = widescreen.compose(wide_enabled && wide_texture, pixels, pitch,
+        {ewram, vram, palette_ram_converted, io_registers, oam_ram});
+    pixels = view.pixels;
+    w = view.width;
+    pitch = view.pitch;
+    if (w == m3wide::wide_width) target = wide_texture;
+#endif
     if (rendered) vita2d_wait_rendering_done();
-    auto* destination = static_cast<std::uint8_t*>(vita2d_texture_get_datap(texture));
-    const auto stride = vita2d_texture_get_stride(texture);
+    auto* destination = static_cast<std::uint8_t*>(vita2d_texture_get_datap(target));
+    const auto stride = vita2d_texture_get_stride(target);
     const auto* source = static_cast<const std::uint8_t*>(pixels);
     for (unsigned y = 0; y < height; ++y)
-        std::memcpy(destination + y * stride, source + y * pitch, width * 2);
-    const float scale = fit_display ? 544.f / height : 3.f;
+        std::memcpy(destination + y * stride, source + y * pitch, w * 2);
+    const float scale = fit_display ? std::min(960.f / w, 544.f / height) : 3.f;
     vita2d_start_drawing();
     vita2d_clear_screen();
-    vita2d_draw_texture_scale(texture, (960 - width * scale) / 2, (544 - height * scale) / 2,
+    vita2d_draw_texture_scale(target, (960 - w * scale) / 2, (544 - height * scale) / 2,
                              scale, scale);
     vita2d_end_drawing();
     vita2d_swap_buffers();
@@ -185,6 +207,12 @@ void poll_input() {
     if (triangle && pressed(SCE_CTRL_START) && pressed(SCE_CTRL_SELECT)) { quit = true; return; }
     if (triangle && !scaling_held) fit_display = !fit_display;
     scaling_held = triangle;
+#ifdef GPSP_WIDESCREEN
+    static bool wide_held;
+    const bool square = pressed(SCE_CTRL_SQUARE);
+    if (square && !wide_held && wide_texture) wide_enabled = !wide_enabled;
+    wide_held = square;
+#endif
     map(RETRO_DEVICE_ID_JOYPAD_A, pressed(SCE_CTRL_CROSS));
     map(RETRO_DEVICE_ID_JOYPAD_B, pressed(SCE_CTRL_CIRCLE));
     map(RETRO_DEVICE_ID_JOYPAD_START, pressed(SCE_CTRL_START));
@@ -257,6 +285,9 @@ void play() {
                 frames * 1000000.0 / (now - log_start), translated_frames > batch_start ? "active" : "inactive",
                 static_cast<unsigned long long>(translated_frames - batch_start));
             audio.log();
+#ifdef GPSP_WIDESCREEN
+            std::fprintf(stderr, "widescreen_enabled=%u field_status=%u\n", unsigned(wide_enabled), unsigned(widescreen.status()));
+#endif
             std::fflush(stderr);
             log_start = now;
             batch_start = translated_frames;
@@ -327,6 +358,10 @@ int main() {
                 vita2d_set_clear_color(0xff000000u);
                 vita2d_set_vblank_wait(0);
                 vita2d_texture_set_filters(texture, SCE_GXM_TEXTURE_FILTER_POINT, SCE_GXM_TEXTURE_FILTER_POINT);
+#ifdef GPSP_WIDESCREEN
+                wide_texture = vita2d_create_empty_texture_format(m3wide::wide_width, height, SCE_GXM_TEXTURE_FORMAT_R5G6B5);
+                if (wide_texture) vita2d_texture_set_filters(wide_texture, SCE_GXM_TEXTURE_FILTER_POINT, SCE_GXM_TEXTURE_FILTER_POINT);
+#endif
                 sceCtrlSetSamplingMode(SCE_CTRL_MODE_ANALOG);
                 std::fprintf(stderr, "gpSP ARM dynarec enabled; core_fps=%.6f source_audio_hz=%u\n",
                              info.timing.fps, audio_rate);
@@ -341,6 +376,9 @@ int main() {
     if (graphics_ready) {
         vita2d_wait_rendering_done();
         if (texture) vita2d_free_texture(texture);
+#ifdef GPSP_WIDESCREEN
+        if (wide_texture) vita2d_free_texture(wide_texture);
+#endif
         vita2d_fini();
     }
     if (loaded) retro_unload_game();

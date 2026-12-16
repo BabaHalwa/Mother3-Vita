@@ -27,6 +27,10 @@ if [[ ${1:-} == --core-only ]]; then exit 0; fi
 if [[ ! -f audit-src/libvita2d/libvita2d/libvita2d.a ]]; then
     make -C audit-src/libvita2d/libvita2d -j2
 fi
-cmake -S gpsp-native -B build-gpsp-native -G Ninja -DCMAKE_BUILD_TYPE=Release \
-    -DCMAKE_TOOLCHAIN_FILE="$VITASDK/share/vita.toolchain.cmake"
-cmake --build build-gpsp-native --parallel 2
+build=build-gpsp-native
+wide=OFF
+if [[ ${1:-} == --wide ]]; then build=build-gpsp-wide; wide=ON; fi
+cmake -S gpsp-native -B "$build" -G Ninja -DCMAKE_BUILD_TYPE=Release \
+    -DCMAKE_TOOLCHAIN_FILE="$VITASDK/share/vita.toolchain.cmake" \
+    -DGPSP_CORE_DIR="$source" -DGPSP_WIDESCREEN="$wide"
+cmake --build "$build" --parallel 2
