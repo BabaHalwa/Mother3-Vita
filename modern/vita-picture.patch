@@ -1,0 +1,12 @@
+diff --git a/cmake/GbaBuildProfile.cmake b/cmake/GbaBuildProfile.cmake
+--- a/cmake/GbaBuildProfile.cmake
++++ b/cmake/GbaBuildProfile.cmake
+@@ -91,6 +91,8 @@
+ set_property(CACHE GBARECOMP_PICTURE_BACKEND PROPERTY STRINGS native-gpu android-legacy lle)
+ if(GBARECOMP_EXECUTION_PROFILE STREQUAL lle)
+     set(GBARECOMP_PICTURE_BACKEND lle CACHE STRING "Named reference picture backend" FORCE)
++elseif(VITA OR GBARECOMP_VITA_SOFTWARE_BENCHMARK)
++    set(GBARECOMP_PICTURE_BACKEND android-legacy CACHE STRING "Vita software scanlines" FORCE)
+ elseif(_gba_android)
+     # Derive the backend even in reused pre-selector caches: their old
+     # native-gpu value must not retain the rejected Android default.

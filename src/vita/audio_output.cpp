@@ -64,7 +64,7 @@ void AudioOutput::play() {
     while (running_.load(std::memory_order_relaxed)) {
         auto read = read_.load(std::memory_order_relaxed);
         const auto write = write_.load(std::memory_order_acquire);
-        if (!enabled_.load(std::memory_order_relaxed)) {
+        if (reset_requested_.exchange(false) || !enabled_.load(std::memory_order_relaxed)) {
             read_.store(write, std::memory_order_release);
             primed = false;
             sceKernelDelayThread(1000);
@@ -77,7 +77,9 @@ void AudioOutput::play() {
         primed = true;
         const auto count = std::min(kBlock, write - read);
         for (unsigned i = 0; i < count; ++i, ++read) {
-            block[2 * i] = block[2 * i + 1] = queue_[read % kCapacity];
+            const auto& frame = queue_[read % kCapacity];
+            block[2 * i] = frame[0];
+            block[2 * i + 1] = frame[1];
         }
         if (count < kBlock) {
             underruns_.fetch_add(1, std::memory_order_relaxed);
@@ -95,25 +97,43 @@ void AudioOutput::play() {
 }
 
 void AudioOutput::push(const std::int16_t* samples, std::size_t count, unsigned rate, int volume) {
+    push_frames(samples, count, rate, volume, 1);
+}
+
+void AudioOutput::push_stereo(const std::int16_t* samples, std::size_t count, unsigned rate, int volume) {
+    push_frames(samples, count, rate, volume, 2);
+}
+
+void AudioOutput::reset() {
+    rate_ = phase_ = 0;
+    reset_requested_.store(true);
+}
+
+void AudioOutput::push_frames(const std::int16_t* samples, std::size_t count, unsigned rate,
+                              int volume, unsigned channels) {
     if (!enabled() || count == 0 || rate < 8000 || rate > 262144) return;
     if (rate_ != rate) {
         rate_ = rate;
         phase_ = 0;
-        previous_ = samples[0];
+        previous_ = {samples[0], samples[channels - 1]};
     }
     const auto read = read_.load(std::memory_order_acquire);
     auto write = write_.load(std::memory_order_relaxed);
     unsigned dropped = 0;
     for (std::size_t i = 0; i < count; ++i) {
-        const auto sample = samples[i];
+        const auto* input = samples + i * channels;
+        const StereoFrame sample{input[0], input[channels - 1]};
         phase_ += kRate;
         while (phase_ >= rate_) {
             phase_ -= rate_;
             const int weight = static_cast<int>(phase_);
-            const int interpolated = (previous_ * weight + sample * (static_cast<int>(kRate) - weight))
-                                     / static_cast<int>(kRate);
             if (write - read < kCapacity) {
-                queue_[write % kCapacity] = static_cast<std::int16_t>(interpolated * volume / 100);
+                auto& frame = queue_[write % kCapacity];
+                for (unsigned channel = 0; channel < frame.size(); ++channel) {
+                    const int interpolated = (previous_[channel] * weight +
+                        sample[channel] * (static_cast<int>(kRate) - weight)) / static_cast<int>(kRate);
+                    frame[channel] = static_cast<std::int16_t>(interpolated * volume / 100);
+                }
                 ++write;
             } else {
                 ++dropped;

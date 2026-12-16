@@ -3,6 +3,7 @@
 #include <libretro.h>
 
 #include <algorithm>
+#include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -139,7 +140,10 @@ int main(int argc, char** argv) {
     bridge_start_timer();
     native_run = argc == 2;
     constexpr unsigned frames = 8;
+    const auto start = std::chrono::steady_clock::now();
     for (unsigned i = 0; i < frames; ++i) retro_run();
+    const auto host_us = std::chrono::duration_cast<std::chrono::microseconds>(
+        std::chrono::steady_clock::now() - start).count();
     const auto ticks = bridge_ticks();
     constexpr unsigned frame_cycles = 1232 * 228;
     const auto counter = bridge_read32(0x02000000);
@@ -149,9 +153,10 @@ int main(int argc, char** argv) {
         (native_run && (!native_entries || !bus_reads || counter != bus_writes)) ||
         (!native_run && (native_entries || deadlines)))
         fail("Unexpected gpSP frame, timer, audio, clock, or native EWRAM result");
-    std::printf("%s: frames=%u cycles=%u audio_frames=%u native_entries=%u deadlines=%u EWRAM=%u timer_if=1\n",
+    std::printf("%s: frames=%u cycles=%u audio_frames=%u native_entries=%u deadlines=%u EWRAM=%u timer_if=1 host_us=%lld\n",
                 native_run ? "AOT" : "gpSP interpreter control", video_frames, ticks,
-                static_cast<unsigned>(audio_frames), native_entries, deadlines, counter);
+                static_cast<unsigned>(audio_frames), native_entries, deadlines, counter,
+                static_cast<long long>(host_us));
     retro_unload_game();
     retro_deinit();
 }

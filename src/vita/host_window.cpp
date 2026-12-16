@@ -1,8 +1,12 @@
 #include "host_window.h"
 
 #include "audio_output.h"
+#ifdef MOTHER3_MODERN_HLE
+#include "telemetry.h"
+#else
 #include "gpu_ppu.h"
 #include "raster_worker.h"
+#endif
 #include "performance.h"
 #include "logging.h"
 
@@ -47,8 +51,10 @@ struct Backend {
     ~Backend() {
         if (!graphics_ready) return;
         vita2d_wait_rendering_done();
+#ifndef MOTHER3_MODERN_HLE
         vita::raster_worker::close();
         vita::gpu_ppu::close();
+#endif
         if (texture) vita2d_free_texture(texture);
         vita2d_fini();
     }
@@ -91,13 +97,21 @@ HostWindow::HostWindow() = default;
 HostWindow::~HostWindow() { close(); }
 bool HostWindow::is_available() { return true; }
 
-bool HostWindow::open(int, int width, int height, const char*, const char*, bool, bool, bool, bool) {
+bool HostWindow::open(int, int width, int height, const char*, const char*, bool, bool, bool, bool
+#ifdef MOTHER3_MODERN_HLE
+                      , int
+#endif
+) {
     if (open_) return width == kGameWidth && height == kGameHeight;
     if (width != kGameWidth || height != kGameHeight) return false;
     auto host = std::make_unique<Backend>();
     if (!vita::perf.no_video) {
         vita::startup_checkpoint("initializing GXM display");
+#ifdef MOTHER3_MODERN_HLE
+        if (vita2d_init_advanced(64 * 1024) != 1) {
+#else
         if (vita2d_init_advanced(vita::gpu_ppu::kVertexPoolBytes) != 1) {
+#endif
             std::fprintf(stderr, "vita2d initialization failed\n");
             return false;
         }
@@ -111,9 +125,11 @@ bool HostWindow::open(int, int width, int height, const char*, const char*, bool
         vita2d_set_vblank_wait(0);
         vita2d_texture_set_filters(host->texture, SCE_GXM_TEXTURE_FILTER_POINT,
                                   SCE_GXM_TEXTURE_FILTER_POINT);
+#ifndef MOTHER3_MODERN_HLE
         vita::startup_checkpoint(vita::gpu_ppu::open() ? "GXM tile PPU available" : "software PPU active");
         vita::startup_checkpoint(vita::raster_worker::open() ?
             "software PPU worker available" : "synchronous software PPU active");
+#endif
         vita::startup_checkpoint("GXM display ready");
     }
     sceCtrlSetSamplingMode(SCE_CTRL_MODE_ANALOG_WIDE);
@@ -144,6 +160,9 @@ void HostWindow::present(const std::uint8_t* frame, unsigned width, unsigned hei
     if (!open_ || !frame || width != kGameWidth || height != kGameHeight) return;
     auto& host = *static_cast<Backend*>(impl_);
     const auto now = sceKernelGetProcessTimeWide();
+#ifdef MOTHER3_MODERN_HLE
+    vita::modern::report(now, host.audio.underruns(), host.audio.dropped());
+#endif
     if (host.last_frame) {
         const auto interval = std::min<std::uint64_t>(now - host.last_frame, UINT32_MAX);
         host.worst_interval_us = std::max(host.worst_interval_us, static_cast<unsigned>(interval));
@@ -156,22 +175,30 @@ void HostWindow::present(const std::uint8_t* frame, unsigned width, unsigned hei
         if (sceDisplayGetVcount() == host.submit_vcount) {
             ++host.skipped;
         } else {
+#ifndef MOTHER3_MODERN_HLE
             const bool native = vita::gpu_ppu::ready();
+#endif
             if (host.frame_pending) {
                 vita::PhaseTimer sync_timer(vita::Phase::sync);
                 vita2d_wait_rendering_done();
             }
             {
                 vita::PhaseTimer scale_timer(vita::Phase::scale);
+#ifndef MOTHER3_MODERN_HLE
                 if (native) vita::gpu_ppu::upload();
-                else upload(host.texture, frame);
+                else
+#endif
+                    upload(host.texture, frame);
             }
             vita2d_start_drawing();
             vita2d_clear_screen();
+#ifndef MOTHER3_MODERN_HLE
             if (native) {
                 vita::gpu_ppu::draw();
                 ++host.gpu_frames;
-            } else {
+            } else
+#endif
+            {
                 vita2d_draw_texture_scale(host.texture, kLeft, kTop, kScale, kScale);
                 ++host.software_frames;
             }
@@ -194,20 +221,24 @@ void HostWindow::present(const std::uint8_t* frame, unsigned width, unsigned hei
                     fps, host.worst_interval_us, host.skipped, host.audio.depth(),
                     host.audio.underruns(), host.audio.dropped(), status,
                     memory.size_user, memory.size_cdram, host.gpu_frames, host.software_frames);
+#ifndef MOTHER3_MODERN_HLE
         vita::log_performance(host.frames, now - host.last_report);
         vita::gpu_ppu::log_stats();
         vita::raster_worker::log_stats();
+#endif
         host.frames = host.skipped = host.worst_interval_us = 0;
         host.gpu_frames = host.software_frames = 0;
         host.last_report = now;
     }
 }
+#ifndef MOTHER3_MODERN_HLE
 void HostWindow::present_scaled(const std::uint8_t* frame, int factor) {
     if (factor == 1) present(frame);
 }
 bool HostWindow::display_timing(std::chrono::nanoseconds*, std::chrono::steady_clock::time_point*) const {
     return false;  // The guest pacer must not lock to the display refresh rate.
 }
+#endif
 
 HostWindow::Events HostWindow::pump() {
     Events events;
@@ -261,7 +292,11 @@ bool HostWindow::set_surface_size(int width, int height) {
 }
 
 void HostWindow::set_title(const char*) {}
+#ifdef MOTHER3_MODERN_HLE
+void HostWindow::load_input_config(const char*, bool, int, const char*, const char*) {}
+#else
 void HostWindow::load_input_config(const char*, bool, int) {}
+#endif
 void HostWindow::set_fullscreen(int) {}
 int HostWindow::fullscreen() const { return 0; }
 void HostWindow::adjust_scale(int) {}
@@ -270,12 +305,38 @@ void HostWindow::set_linear_filter(bool) {}
 bool HostWindow::linear_filter() const { return false; }
 bool HostWindow::saved_audio_enhanced(bool&) const { return false; }
 void HostWindow::save_audio_enhanced(bool) {}
+#ifdef MOTHER3_MODERN_HLE
+void HostWindow::set_integer_scale(bool) {}
+void HostWindow::set_scanlines(bool, int) {}
+bool HostWindow::scanlines() const { return false; }
+int HostWindow::scanline_strength() const { return 0; }
+bool HostWindow::touch_controls_available() const { return false; }
+void HostWindow::set_scene_presentation(bool, bool) {}
+bool HostWindow::hd_jobs_available() { return false; }
+bool HostWindow::present_hd(const gba::GbaHighResolutionFrame::DrawFrame&) { return false; }
+void HostWindow::report_graphics_error(const char* reason) {
+    std::fprintf(stderr, "[modern-hle] graphics: %s\n", reason);
+    std::fflush(stderr);
+}
+bool HostWindow::readback_hd(std::vector<uint8_t>&, unsigned&, unsigned&) { return false; }
+void HostWindow::push_audio_stereo_block(const int16_t* samples, std::size_t count, uint32_t rate) {
+    if (!open_) return;
+    auto& host = *static_cast<Backend*>(impl_);
+    host.audio.push_stereo(samples, count, rate, host.volume);
+}
+void HostWindow::reset_audio() {
+    if (open_) static_cast<Backend*>(impl_)->audio.reset();
+}
+#else
 void HostWindow::set_integer_scale(bool, bool) {}
+#endif
 bool HostWindow::integer_scale() const { return true; }
 void HostWindow::set_resize_driven_view(bool) {}
+#ifndef MOTHER3_MODERN_HLE
 void HostWindow::set_menu_scancode(int) {}
 void HostWindow::set_fill_display(bool) {}
 bool HostWindow::fill_display() const { return false; }
+#endif
 void HostWindow::configure_touch(bool, std::uint32_t, int, bool) {}
 void HostWindow::set_touch_config_dir(const char*) {}
 bool HostWindow::touch_pad_visible() const { return false; }
