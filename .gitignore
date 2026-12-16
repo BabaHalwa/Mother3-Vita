@@ -17,6 +17,11 @@ __pycache__/
 *.bps
 *.sav
 *.srm
+*.sa[1-9]
+*.sav.bak
+*.sav.tmp
+*.state
+*.state[0-9]*
 *.vpk
 *.elf
 *.velf
@@ -31,3 +36,15 @@ recompiled*.cpp
 bios_recompiled*.cpp
 dispatch_table.cpp
 bios_dispatch_table.cpp
+.env
+.env.*
+!.env.example
+.netrc
+.git-credentials
+gh/hosts.yml
+id_rsa
+id_ed25519
+*.key
+*.pem
+*.p12
+*.pfx
