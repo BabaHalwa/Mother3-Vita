@@ -536,6 +536,15 @@ const char* mode_name(Mode mode) {
     return names[static_cast<unsigned>(mode)];
 }
 
+void reset_after_state() {
+    pending={};
+    sprite_scope_stack=0;
+    scripted_cue=camera_snap=false;
+    ++room_epoch;
+    gpsp_wide_scanlines=0;
+    gpsp_wide_begin();
+}
+
 CinematicSignal cinematic_signal() {
     const auto memory = live_memory();
     const unsigned mode = ewram[game_mode];
@@ -570,8 +579,8 @@ CinematicSignal cinematic_signal() {
     return result;
 }
 
-void CinematicBorders::update(CinematicSignal signal, std::uint64_t now, bool enhanced) {
-    const unsigned elapsed = last_ ? std::min<std::uint64_t>(now - last_, duration) : 0;
+void CinematicBorders::update(CinematicSignal signal, std::uint64_t now, bool enhanced, bool animate) {
+    const unsigned elapsed = !animate && enhanced && !signal.pause && (signal.cue || latched_) ? duration : last_ ? std::min<std::uint64_t>(now - last_, duration) : 0;
     last_ = now;
     if (signal.startup) {
         position_ = duration;

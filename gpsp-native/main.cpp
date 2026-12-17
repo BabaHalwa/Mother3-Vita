@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 #include "audio_output.h"
+#include "quick_menu.h"
+#include "persistence.h"
 #include "logging.h"
 #ifdef GPSP_WIDESCREEN
 #include "widescreen.h"
@@ -54,6 +56,15 @@ std::uint16_t buttons;
 bool fit_display = true;
 bool quit, paused, pause_changed, graphics_ready, rendered;
 vita2d_texture* texture;
+vita2d_texture* last_texture;
+unsigned last_width=240;
+float last_border, current_fps;
+quick::Menu menu;
+quick::ChordInput hotkey;
+bool suppress_input, menu_audio, menu_save_pending;
+unsigned previous_pad;
+quick::Action menu_action=quick::Action::none;
+bool have_field_edges;
 #ifdef GPSP_WIDESCREEN
 vita2d_texture* wide_texture;
 m3wide::Presentation widescreen;
@@ -135,6 +146,8 @@ struct Storage {
     std::atomic<bool> busy{false}, stopping{false};
     bool save_pending = false;
     std::atomic<unsigned> save_us{0}, log_us{0};
+    persistence::Job job;
+    bool job_ready=false;
     SceUID thread = -1, signal = -1;
 
     static int run(unsigned, void* arg) {
@@ -161,6 +174,7 @@ struct Storage {
                 }
                 self.log_us.store(sceKernelGetProcessTimeWide() - start, std::memory_order_relaxed);
             }
+            if (self.job_ready) self.job.run();
             self.busy.store(false, std::memory_order_release);
             if (self.stopping.load(std::memory_order_acquire)) break;
         }
@@ -247,14 +261,41 @@ bool environment(unsigned command, void* data) {
     }
 }
 
+void present() {
+    auto* target=last_texture;
+    const auto w=last_width;
+    const float scale = fit_display ? std::min(960.f / w, 544.f / height) : 3.f;
+    const float left=(960-w*scale)/2-184*menu.slide();
+    const auto draw_start = sceKernelGetProcessTimeWide();
+
+    vita2d_start_drawing();
+    vita2d_clear_screen();
+    if (target) vita2d_draw_texture_scale(target, left, (544 - height * scale) / 2,
+                             scale, scale);
+    const float border=last_border*scale;
+    if (border>0) {
+        const float top=(544-height*scale)/2;
+        vita2d_draw_rectangle(left,top,border,height*scale,RGBA8(0,0,0,255));
+        vita2d_draw_rectangle(left+w*scale-border,top,border,height*scale,RGBA8(0,0,0,255));
+    }
+    menu.draw();
+    menu.draw_fps(current_fps);
+    vita2d_end_drawing();
+    const auto present_start = sceKernelGetProcessTimeWide();
+    cost.draw += present_start - draw_start;
+    vita2d_swap_buffers();
+    cost.present += sceKernelGetProcessTimeWide() - present_start;
+    rendered = true;
+}
+
 void video(const void* pixels, unsigned w, unsigned h, std::size_t pitch) {
     if (!pixels || w != width || h != height || pitch < width * 2) return;
     auto* target = texture;
 #ifdef GPSP_WIDESCREEN
     const bool use_canvas = wide_texture != nullptr;
     const auto signal = m3wide::cinematic_signal();
-    if (use_canvas) cinematic.update(signal, sceKernelGetProcessTimeWide(), display_mode == m3wide::Mode::enhanced);
-    static bool have_field_edges;
+    if (use_canvas) cinematic.update(signal, sceKernelGetProcessTimeWide(), display_mode == m3wide::Mode::enhanced, menu.settings.borders);
+
     const bool showing_edges = use_canvas && cinematic.width() < float(m3wide::margin);
     // The menu can replace the GBA tilemaps before the closing animation ends.
     // Keep the preceding gameplay strips in the same texture until masked.
@@ -288,29 +329,14 @@ void video(const void* pixels, unsigned w, unsigned h, std::size_t pitch) {
 #endif
     for (unsigned y = 0; y < height; ++y)
         std::memcpy(destination + y * stride, source + y * pitch, w * 2);
-    const float scale = fit_display ? std::min(960.f / w, 544.f / height) : 3.f;
-    const auto draw_start = sceKernelGetProcessTimeWide();
-    cost.upload += draw_start - upload_start;
-    vita2d_start_drawing();
-    vita2d_clear_screen();
-    vita2d_draw_texture_scale(target, (960 - w * scale) / 2, (544 - height * scale) / 2,
-                             scale, scale);
+    last_texture=target;
+    last_width=w;
+    last_border=0;
 #ifdef GPSP_WIDESCREEN
-    if (use_canvas) {
-        const float border = cinematic.width() * scale;
-        if (border > 0) {
-            const float left = (960 - w * scale) / 2, top = (544 - height * scale) / 2;
-            vita2d_draw_rectangle(left, top, border, height * scale, RGBA8(0, 0, 0, 255));
-            vita2d_draw_rectangle(960 - left - border, top, border, height * scale, RGBA8(0, 0, 0, 255));
-        }
-    }
+    if (use_canvas) last_border=cinematic.width();
 #endif
-    vita2d_end_drawing();
-    const auto present_start = sceKernelGetProcessTimeWide();
-    cost.draw += present_start - draw_start;
-    vita2d_swap_buffers();
-    cost.present += sceKernelGetProcessTimeWide() - present_start;
-    rendered = true;
+    cost.upload += sceKernelGetProcessTimeWide()-upload_start;
+    present();
 }
 
 std::size_t audio_batch(const std::int16_t* samples, std::size_t frames) {
@@ -329,35 +355,66 @@ void audio_sample(std::int16_t left, std::int16_t right) {
     audio_batch(frame, 1);
 }
 
-void poll_input() {
-    static bool scaling_held;
-    SceCtrlData pad{};
-    buttons = 0;
-    if (sceCtrlPeekBufferPositive(0, &pad, 1) <= 0) return;
-    const auto pressed = [&](unsigned key) { return (pad.buttons & key) != 0; };
-    const auto map = [&](unsigned id, bool down) { if (down) buttons |= 1u << id; };
-    const bool triangle = pressed(SCE_CTRL_TRIANGLE);
-    if (triangle && pressed(SCE_CTRL_START) && pressed(SCE_CTRL_SELECT)) { quit = true; return; }
-    if (triangle && !scaling_held) fit_display = !fit_display;
-    scaling_held = triangle;
+void apply_settings() {
+    fit_display=menu.settings.fullscreen;
+    audio.set_volume(menu.settings.mute?0:menu.settings.volume);
 #ifdef GPSP_WIDESCREEN
-    static bool wide_held;
-    const bool square = pressed(SCE_CTRL_SQUARE);
-    if (square && !wide_held && wide_texture) {
-        display_mode = display_mode == m3wide::Mode::enhanced ? m3wide::Mode::normal : m3wide::Mode::enhanced;
-    }
-    wide_held = square;
+    display_mode=menu.settings.enhanced ? m3wide::Mode::enhanced : m3wide::Mode::normal;
 #endif
-    map(RETRO_DEVICE_ID_JOYPAD_A, pressed(SCE_CTRL_CROSS));
-    map(RETRO_DEVICE_ID_JOYPAD_B, pressed(SCE_CTRL_CIRCLE));
-    map(RETRO_DEVICE_ID_JOYPAD_START, pressed(SCE_CTRL_START));
-    map(RETRO_DEVICE_ID_JOYPAD_SELECT, pressed(SCE_CTRL_SELECT));
-    map(RETRO_DEVICE_ID_JOYPAD_UP, pressed(SCE_CTRL_UP) || pad.ly < 64);
-    map(RETRO_DEVICE_ID_JOYPAD_DOWN, pressed(SCE_CTRL_DOWN) || pad.ly > 192);
-    map(RETRO_DEVICE_ID_JOYPAD_LEFT, pressed(SCE_CTRL_LEFT) || pad.lx < 64);
-    map(RETRO_DEVICE_ID_JOYPAD_RIGHT, pressed(SCE_CTRL_RIGHT) || pad.lx > 192);
-    map(RETRO_DEVICE_ID_JOYPAD_L, pressed(SCE_CTRL_LTRIGGER));
-    map(RETRO_DEVICE_ID_JOYPAD_R, pressed(SCE_CTRL_RTRIGGER));
+    const auto filter=menu.settings.linear ? SCE_GXM_TEXTURE_FILTER_LINEAR : SCE_GXM_TEXTURE_FILTER_POINT;
+    vita2d_texture_set_filters(texture,filter,filter);
+#ifdef GPSP_WIDESCREEN
+    if (wide_texture) vita2d_texture_set_filters(wide_texture,filter,filter);
+#endif
+}
+
+void poll_input() {
+    SceCtrlData pad{};
+    buttons=0;
+    if (sceCtrlPeekBufferPositive(0,&pad,1)<=0) return;
+    bool toggle;
+    const auto physical=hotkey.update(pad.buttons,toggle);
+    const auto pressed=physical&~previous_pad;
+    previous_pad=physical;
+    if (toggle) { menu.toggle(); suppress_input=true; return; }
+    if (menu.open || menu.position>0) {
+        if (!suppress_input) {
+            const auto before=menu.settings;
+            const auto action=menu.input(pressed);
+            if (action!=quick::Action::none && menu_action==quick::Action::none) menu_action=action;
+            if (std::memcmp(&before,&menu.settings,sizeof before)) apply_settings();
+        }
+        if (!pad.buttons) suppress_input=false;
+        return;
+    }
+    if (suppress_input) {
+        if (!pad.buttons && std::abs(int(pad.lx)-128)<menu.settings.deadzone &&
+            std::abs(int(pad.ly)-128)<menu.settings.deadzone) suppress_input=false;
+        return;
+    }
+    const auto mapped=[&](unsigned i) { return quick::physical[menu.settings.mapping[i]]; };
+    const bool right_shortcut=menu.settings.shortcuts &&
+        (pad.rx < 40 || pad.rx > 216);
+    static bool right_held=false;
+    if ((pressed&mapped(10)) || (right_shortcut&&!right_held&&(pad.rx<40)==(menu.settings.shortcuts==1))) {
+        menu.settings.enhanced^=1; menu.dirty=true; apply_settings();
+    }
+    if ((pressed&mapped(11)) || (right_shortcut&&!right_held&&(pad.rx>216)==(menu.settings.shortcuts==1))) {
+        menu.settings.fullscreen^=1; menu.dirty=true; apply_settings();
+    }
+    right_held=right_shortcut;
+    constexpr unsigned ids[]{RETRO_DEVICE_ID_JOYPAD_A,RETRO_DEVICE_ID_JOYPAD_B,
+        RETRO_DEVICE_ID_JOYPAD_START,RETRO_DEVICE_ID_JOYPAD_SELECT,RETRO_DEVICE_ID_JOYPAD_UP,
+        RETRO_DEVICE_ID_JOYPAD_DOWN,RETRO_DEVICE_ID_JOYPAD_LEFT,RETRO_DEVICE_ID_JOYPAD_RIGHT,
+        RETRO_DEVICE_ID_JOYPAD_L,RETRO_DEVICE_ID_JOYPAD_R};
+    for (unsigned i=0;i<10;++i) if (physical&mapped(i)) buttons|=1u<<ids[i];
+    if (menu.settings.analog) {
+        const int deadzone=menu.settings.deadzone;
+        if (128-int(pad.ly)>=deadzone) buttons|=1u<<RETRO_DEVICE_ID_JOYPAD_UP;
+        if (int(pad.ly)-128>deadzone) buttons|=1u<<RETRO_DEVICE_ID_JOYPAD_DOWN;
+        if (128-int(pad.lx)>=deadzone) buttons|=1u<<RETRO_DEVICE_ID_JOYPAD_LEFT;
+        if (int(pad.lx)-128>deadzone) buttons|=1u<<RETRO_DEVICE_ID_JOYPAD_RIGHT;
+    }
 }
 
 std::int16_t input_state(unsigned port, unsigned device, unsigned, unsigned id) {
@@ -378,8 +435,130 @@ int power_event(int, int, int flags, void*) {
     return 0;
 }
 
+void reset_after_load() {
+    buttons=0;
+    suppress_input=true;
+    last_texture=nullptr;
+    have_field_edges=false;
+#ifdef GPSP_WIDESCREEN
+    cinematic={};
+    m3wide::reset_after_state();
+#endif
+}
+
+void update_slot(unsigned i) {
+    const auto& slot=storage.job.slots[i];
+    auto& ui=menu.slots[i];
+    ui.occupied=slot.present;
+    ui.time=slot.time;
+    if (rendered) vita2d_wait_rendering_done();
+    if (ui.thumbnail) vita2d_free_texture(ui.thumbnail);
+    ui.thumbnail=nullptr;
+    if (!slot.time) return;
+    ui.thumbnail=vita2d_create_empty_texture_format(60,40,SCE_GXM_TEXTURE_FORMAT_R5G6B5);
+    if (!ui.thumbnail) return;
+    auto* pixels=static_cast<std::uint8_t*>(vita2d_texture_get_datap(ui.thumbnail));
+    const auto stride=vita2d_texture_get_stride(ui.thumbnail);
+    for (unsigned y=0;y<40;++y) std::memcpy(pixels+y*stride,slot.picture.data()+y*60,120);
+}
+
+void service_menu_storage(bool scan) {
+    if (storage.busy.load(std::memory_order_acquire)) return;
+    auto& job=storage.job;
+    if (storage.job_ready) {
+        if (job.scan) for (unsigned i=0;i<menu.slots.size();++i) update_slot(i);
+        if (job.action!=quick::Action::none) {
+            if (job.action==quick::Action::load && job.success) {
+                std::vector<std::uint8_t> rollback(retro_serialize_size());
+                const bool compatible=retro_serialize(rollback.data(),rollback.size()) &&
+                    persistence::matching_state_layout(job.state,rollback);
+                if (compatible) {
+                    std::array<std::uint8_t,save_size> flash;
+                    std::memcpy(flash.data(),battery,flash.size());
+                    job.success=retro_unserialize(job.state.data(),job.state.size());
+                    if (!job.success && !retro_unserialize(rollback.data(),rollback.size())) retro_reset();
+                    std::memcpy(battery,flash.data(),flash.size());
+                    reset_after_load();
+                } else job.success=false;
+                if (job.success) menu.open=false;
+            }
+            if (job.success) update_slot(job.slot);
+            menu.status=job.success ? "Complete" : "Could not complete the state operation";
+        }
+        if (job.write_settings && !job.settings_saved) {
+            menu.status="Could not write settings";
+        }
+        storage.job_ready=false;
+        menu.busy=false;
+    }
+
+    const auto action=menu_action;
+    if (!scan) menu_action=quick::Action::none;
+    if (action==quick::Action::exit) { quit=true; return; }
+    if (action==quick::Action::restart) {
+        std::array<std::uint8_t,save_size> flash;
+        std::memcpy(flash.data(),battery,flash.size());
+        retro_reset();
+        std::memcpy(battery,flash.data(),flash.size());
+        reset_after_load();
+        menu.open=false;
+        return;
+    }
+    if (storage.thread<0) {
+        if (action!=quick::Action::none) menu.status="Storage worker unavailable";
+        return;
+    }
+    const bool save_flash=menu_save_pending && std::memcmp(saved.data(),battery,save_size)!=0;
+    menu_save_pending=false;
+    if (!scan && action==quick::Action::none && !menu.dirty && !save_flash) return;
+    job.scan=scan;
+    job.action=action;
+    job.slot=menu.slot;
+    job.success=false;
+    job.write_settings=menu.dirty;
+    job.settings=menu.settings;
+    menu.dirty=false;
+    if (action==quick::Action::save) {
+        if (!last_texture || !retro_serialize(job.state.data(),job.state.size())) {
+            menu.status="No gameplay frame available";
+            menu.dirty|=job.write_settings;
+            return;
+        }
+        vita2d_wait_rendering_done();
+        const auto* pixels=static_cast<const std::uint8_t*>(vita2d_texture_get_datap(last_texture));
+        const auto stride=vita2d_texture_get_stride(last_texture);
+        const auto offset=(last_width-width)/2;
+        for (unsigned y=0;y<40;++y) for (unsigned x=0;x<60;++x)
+            std::memcpy(&job.picture[y*60+x],pixels+y*4*stride+(offset+x*4)*2,2);
+    }
+    storage.save_pending=save_flash;
+    if (save_flash) std::memcpy(storage.snapshot.data(),battery,save_size);
+    storage.log[0]=0;
+    storage.job_ready=true;
+    menu.busy=scan || action!=quick::Action::none;
+    storage.submit();
+}
+
+void persist_on_pause_or_exit() {
+    storage.drain();
+    flush_save(battery);
+    if (menu.dirty) {
+        persistence::Job settings;
+        settings.write_settings=true;
+        settings.settings=menu.settings;
+        settings.run();
+        if (settings.settings_saved) menu.dirty=false;
+        else vita::startup_checkpoint("settings write failed");
+    }
+}
+
 void play() {
     storage.start();
+    storage.job.state.resize(retro_serialize_size());
+    persistence::load_settings(menu.settings);
+    bool slots_scanned=false;
+    if (!menu.init()) vita::startup_checkpoint("quick menu font unavailable");
+    apply_settings();
     if (storage.thread < 0) vita::startup_checkpoint("storage worker unavailable");
     const auto callback = sceKernelCreateCallback("gpSP power", 0, power_event, nullptr);
     const int power_slot = callback < 0 ? callback : scePowerRegisterCallback(callback);
@@ -399,10 +578,9 @@ void play() {
         }
         if (pause_changed) {
             pause_changed = false;
-            storage.drain();
-            flush_save(battery);
+            persist_on_pause_or_exit();
             if (paused) audio.pause();
-            else {
+            else if (!menu_audio) {
                 audio.close();
                 audio.open(audio_rate);
             }
@@ -414,6 +592,37 @@ void play() {
             vita::startup_checkpoint(paused ? "suspended" : "resumed");
         }
         if (paused) { sceKernelDelayThreadCB(10000); continue; }
+        const auto ui_start=sceKernelGetProcessTimeWide();
+        poll_input();
+        menu.animate(ui_start);
+        if (menu.open || menu.position>0) {
+            if (!menu_audio) {
+                audio.close();
+                menu_audio=true;
+                menu_save_pending=true;
+            }
+            const bool scan=!slots_scanned && menu_action==quick::Action::none && storage.thread>=0 &&
+                !storage.busy.load(std::memory_order_acquire);
+            service_menu_storage(scan);
+            slots_scanned|=scan;
+            if (rendered) vita2d_wait_rendering_done();
+            present();
+            const auto spent=sceKernelGetProcessTimeWide()-ui_start;
+            if (spent<16667) sceKernelDelayThreadCB(16667-spent);
+            continue;
+        }
+        service_menu_storage(false);
+        if (menu_audio) {
+            audio.open(audio_rate);
+            menu_audio=false;
+            suppress_input=true;
+            buttons=0;
+            deadline=log_start=ui_start;
+            frames=fractional=0;
+            batch_start=translated_frames;
+            last_audio_production=0;
+        }
+
 
 #ifdef GPSP_WIDESCREEN
         m3wide::gpsp_wide_enabled = wide_texture && cinematic.prepare_margins();
@@ -437,7 +646,7 @@ void play() {
         if (cost.total + cost.wake_late > longest.total + longest.wake_late) longest = cost;
         ++frames;
         const auto now = sceKernelGetProcessTimeWide();
-        if (storage.thread >= 0 && !storage.busy.load(std::memory_order_acquire)) {
+        if (storage.thread >= 0 && !storage.busy.load(std::memory_order_acquire) && !storage.job_ready) {
             storage.log[0] = 0;
             storage.save_pending = false;
             if (now - save_time >= 1000000) {
@@ -448,7 +657,9 @@ void play() {
                 }
             }
             if (now - log_start >= 2000000) {
-                if (auto* output = fmemopen(storage.log.data(), storage.log.size(), "w")) {
+                current_fps=frames*1000000.0/(now-log_start);
+                if (!menu.settings.diagnostics) { frames=0; log_start=now; batch_start=translated_frames; longest={}; }
+                else if (auto* output = fmemopen(storage.log.data(), storage.log.size(), "w")) {
                     std::fprintf(output, "fps=%.3f arm_dynarec=%s translated_frames=%llu\n",
                         frames * 1000000.0 / (now - log_start), translated_frames > batch_start ? "active" : "inactive",
                         static_cast<unsigned long long>(translated_frames - batch_start));
@@ -479,9 +690,6 @@ void play() {
                 }
             }
             if (storage.log[0] || storage.save_pending) storage.submit();
-        } else if (storage.thread < 0 && now - save_time >= 1000000) {
-            flush_save(battery);
-            save_time = now;
         }
         fractional += frame_ticks * 1000000;
         deadline += fractional / clock_hz;
@@ -506,7 +714,11 @@ void play() {
             }
         }
     }
+    persist_on_pause_or_exit();
     storage.stop();
+    if (rendered) vita2d_wait_rendering_done();
+    for (auto& slot : menu.slots) if (slot.thumbnail) vita2d_free_texture(slot.thumbnail);
+    menu.shutdown();
     if (power_slot >= 0) scePowerUnregisterCallback(callback);
     if (callback >= 0) sceKernelDeleteCallback(callback);
 }
@@ -547,12 +759,12 @@ extern "C" int __wrap_sceKernelSyncVMDomain(SceUID block, void* address, SceSize
 
 int main() {
     vita::start_log(log_path);
-    if (!validate(rom, 32 * 1024 * 1024, 0xe73b0f7d) || !validate(bios, 16384, 0x81977335)) return 1;
+    if (!validate(rom, 32 * 1024 * 1024, persistence::rom_crc) || !validate(bios, 16384, persistence::bios_crc)) return 1;
     retro_set_environment(environment);
     retro_set_video_refresh(video);
     retro_set_audio_sample(audio_sample);
     retro_set_audio_sample_batch(audio_batch);
-    retro_set_input_poll(poll_input);
+    retro_set_input_poll([] {});
     retro_set_input_state(input_state);
     retro_init();
     const retro_game_info game{rom, nullptr, 0, nullptr};

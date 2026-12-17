@@ -50,10 +50,11 @@ struct CinematicSignal {
 };
 
 CinematicSignal cinematic_signal();
+void reset_after_state();
 
 class CinematicBorders {
 public:
-    void update(CinematicSignal signal, std::uint64_t now, bool enhanced = true);
+    void update(CinematicSignal signal, std::uint64_t now, bool enhanced = true, bool animate = true);
     bool prepare_margins() const { return position_ < duration || !closing_; }
     float width() const;
 

@@ -20,7 +20,8 @@ bool AudioOutput::open(unsigned source_rate) {
         std::fprintf(stderr, "audio_open=%08x\n", static_cast<unsigned>(port_));
         return false;
     }
-    int volume[2]{SCE_AUDIO_VOLUME_0DB, SCE_AUDIO_VOLUME_0DB};
+    const int gain=SCE_AUDIO_VOLUME_0DB*volume_/100;
+    int volume[2]{gain,gain};
     constexpr auto channels = static_cast<SceAudioOutChannelFlag>(
         SCE_AUDIO_VOLUME_FLAG_L_CH | SCE_AUDIO_VOLUME_FLAG_R_CH);
     const int volume_result = sceAudioOutSetVolume(port_, channels, volume);
@@ -60,6 +61,16 @@ bool AudioOutput::open(unsigned source_rate) {
     std::fprintf(stderr, "audio_thread_start=%08x\n", static_cast<unsigned>(started));
     close();
     return false;
+}
+
+void AudioOutput::set_volume(unsigned volume) {
+    if (volume_==volume) return;
+    volume_=volume;
+    if (port_<0) return;
+    const int gain=SCE_AUDIO_VOLUME_0DB*volume_/100;
+    int channels[2]{gain,gain};
+    sceAudioOutSetVolume(port_,static_cast<SceAudioOutChannelFlag>(
+        SCE_AUDIO_VOLUME_FLAG_L_CH|SCE_AUDIO_VOLUME_FLAG_R_CH),channels);
 }
 
 void AudioOutput::close() {

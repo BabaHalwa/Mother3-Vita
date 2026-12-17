@@ -14,9 +14,11 @@ public:
     void pause() { paused_.store(true, std::memory_order_release); }
     void push(const std::int16_t* samples, std::size_t count);
     void end_frame();
+    void set_volume(unsigned volume);
     void log(std::FILE* output);
 
 private:
+    unsigned volume_=100;
     static int run(unsigned size, void* args);
     void play();
 
