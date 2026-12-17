@@ -24,6 +24,7 @@ private:
     DeviceBuffers device_buffers_;
     std::atomic<bool> running_{false}, paused_{false}, primed_{false};
     std::atomic<unsigned> underruns_{0}, submitted_{0};
+    std::atomic<unsigned> grace_recovered_{0};
     std::atomic<int> output_result_{0};
     unsigned source_rate_ = 0;
     unsigned queued_min_ = capacity, queued_max_ = 0;

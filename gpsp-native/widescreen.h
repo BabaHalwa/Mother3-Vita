@@ -25,18 +25,54 @@ struct Memory {
 };
 
 enum class Status { off, display, overlay, memory, map, tilemap, edge, object, seam, wide };
-enum class Mode { original, automatic, forced };
+enum class Mode { original, automatic, forced, enhanced, count };
 const char* status_name(Status status);
 const char* mode_name(Mode mode);
 void log_forced(unsigned long long frames, unsigned long long scanline_us, unsigned long long frontend_us);
+void log_actors();
 
 extern "C" int gpsp_wide_enabled;
+extern "C" int gpsp_wide_allow_actors;
+extern "C" int gpsp_wide_measure;
 extern "C" unsigned gpsp_wide_scanlines, gpsp_wide_render_us;
+
+struct CinematicSignal {
+    bool scripted;
+    bool cue;
+    bool immediate;
+    bool exploration;
+    bool ready;
+    bool startup = false;
+    bool playable = false;
+    bool pause = false;
+    bool battle = false;
+};
+
+CinematicSignal cinematic_signal();
+
+class CinematicBorders {
+public:
+    void update(CinematicSignal signal, std::uint64_t now);
+    bool prepare_margins() const { return position_ < duration || !closing_; }
+    float width() const;
+
+private:
+    static constexpr unsigned duration = 350000;
+    std::uint64_t last_ = 0;
+    unsigned position_ = duration;
+    unsigned exploration_frames_ = 0;
+    bool latched_ = false;
+    bool closing_ = true;
+    bool started_ = false;
+    bool paused_ = false;
+};
 
 class Presentation {
 public:
     Frame compose(bool enabled, const void* pixels, std::size_t pitch, Memory memory);
     Frame forced(const void* pixels, std::size_t pitch, Memory memory);
+    void forced_into(std::uint16_t* dest, std::size_t stride, const void* pixels, std::size_t pitch,
+                     Memory memory, bool preserve_margins = false);
     Status status() const { return status_; }
 
 private:

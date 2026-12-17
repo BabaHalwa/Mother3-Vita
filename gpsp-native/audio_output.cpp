@@ -3,6 +3,7 @@
 
 #include <cstdio>
 #include <psp2/audioout.h>
+#include <psp2/kernel/processmgr.h>
 #include <psp2/kernel/threadmgr.h>
 
 namespace gpsp_audio {
@@ -101,6 +102,20 @@ void AudioOutput::play() {
             sceKernelDelayThread(1000);
             continue;
         }
+        // A successful submission leaves one hardware buffer in flight.
+        // Give the producer its remaining playback time before declaring a gap.
+        if (primed && ring_.depth() < block_frames) {
+            const int remaining = sceAudioOutGetRestSample(port_);
+            if (remaining > 0) {
+                const auto until = sceKernelGetProcessTimeWide() +
+                    std::min(unsigned(remaining), block_frames) * 1000000u / output_rate;
+                while (ring_.depth() < block_frames && sceKernelGetProcessTimeWide() + 250 < until &&
+                       running_.load(std::memory_order_relaxed) && !paused_.load(std::memory_order_relaxed))
+                    sceKernelDelayThread(250);
+                if (!running_.load(std::memory_order_acquire) || paused_.load(std::memory_order_acquire)) continue;
+                if (ring_.depth() >= block_frames) grace_recovered_.fetch_add(1, std::memory_order_relaxed);
+            }
+        }
         const int result = device_buffers_.submit([&](Block& block) {
             if (ring_.pop(block)) {
                 if (fade_in) {
@@ -167,12 +182,13 @@ void AudioOutput::log() {
     const auto depth = ring_.depth();
     std::fprintf(stderr, "audio queued=%u queue_min=%u queue_max=%u primed=%u correction_ppm=%d "
                  "source_hz=%u input_frames=%llu resampled_frames=%llu clipped_samples=%llu "
-                 "output_frames=%u underruns=%u dropped_frames=%llu output_rc=%08x\n", depth,
+                 "output_frames=%u underruns=%u grace_recovered=%u dropped_frames=%llu output_rc=%08x\n", depth,
                  queued_min_ == capacity ? depth : queued_min_, queued_max_ == 0 ? depth : queued_max_,
                  unsigned(primed_.load(std::memory_order_relaxed)), correction_, source_rate_,
                  static_cast<unsigned long long>(input_frames_), static_cast<unsigned long long>(resampled_),
                  static_cast<unsigned long long>(clipped_), submitted_.load(std::memory_order_relaxed),
-                 underruns_.load(std::memory_order_relaxed), static_cast<unsigned long long>(dropped_),
+                 underruns_.load(std::memory_order_relaxed), grace_recovered_.load(std::memory_order_relaxed),
+                 static_cast<unsigned long long>(dropped_),
                  static_cast<unsigned>(output_result_.load(std::memory_order_relaxed)));
     queued_min_ = capacity;
     queued_max_ = 0;

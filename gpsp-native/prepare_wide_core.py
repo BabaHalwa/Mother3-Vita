@@ -34,8 +34,10 @@ source = source[:index] + '''extern "C" {
 extern int gpsp_wide_enabled;
 extern unsigned short gpsp_wide_pixels[160 * 44];
 extern unsigned gpsp_wide_scanlines, gpsp_wide_render_us;
+extern int gpsp_wide_measure;
 void gpsp_wide_begin(void);
 unsigned gpsp_wide_clock(void);
+bool gpsp_wide_center_ui(void);
 void gpsp_wide_text(unsigned bg, int x, unsigned y, unsigned count, unsigned char *pixels);
 }
 static int wide_bias;
@@ -52,8 +54,9 @@ edit('  // Tile mode has 4 and 8 bpp modes.', '''  if (wide_pass) {
     u8 indices[22];
     gpsp_wide_text(layer, wide_bias + (int)start, read_ioreg(REG_VCOUNT), end - start, indices);
     stype *dest = (stype *)scanline + start;
+    const u32 backdrop_flags = color_flags(5), layer_flags = color_flags(layer);
     for (u32 i = 0; i < end - start; ++i)
-      rend_pix_8bpp<stype, rdtype, isbase>(dest + i, indices[i], color_flags(5), color_flags(layer), paltbl);
+      rend_pix_8bpp<stype, rdtype, isbase>(dest + i, indices[i], backdrop_flags, layer_flags, paltbl);
     return;
   }
   // Tile mode has 4 and 8 bpp modes.''')
@@ -62,6 +65,8 @@ edit('(start * dy)', '((s32(start) + wide_bias) * dy)', 2)
 edit('.obj_x = (s32)((u32)obj_attr1 << 23) >> 23,', '''.obj_x = (wide_pass && (obj_attr1 & 511) < 262
                 ? (s32)(obj_attr1 & 511) : (s32)((u32)obj_attr1 << 23) >> 23) - wide_bias,''')
 edit('static void order_obj(u32 video_mode)', 'static void order_obj(u32 video_mode, bool margins = false)')
+edit('    if(obj_y > 160)\n      obj_y -= 256;', '    if(obj_y > 160 || (margins && obj_y == 160))\n      obj_y -= 256;')
+edit('    if (obji.obj_y > 160)\n      obji.obj_y -= 256;', '    if (obji.obj_y > 160 || (wide_pass && obji.obj_y == 160))\n      obji.obj_y -= 256;')
 edit('      if(((obj_x + obj_width) > 0) && (obj_x < 240))', '''      if (margins && (obj_attr1 & 511) < 262) obj_x = obj_attr1 & 511;
       const bool visible = margins ? ((obj_x < 0 && obj_x + obj_width > -22) ||
                                       (obj_x < 262 && obj_x + obj_width > 240))
@@ -91,32 +96,56 @@ static void render_wide_margins(u32 y, u32 mode, u32 dispcnt)
   if (y == 0) {
     gpsp_wide_scanlines = gpsp_wide_render_us = 0;
     gpsp_wide_begin();
-    margin_objects_dirty = true;
   }
   if (gpsp_wide_scanlines == y) ++gpsp_wide_scanlines;
   u16 *out = gpsp_wide_pixels + y * 44;
   if (dispcnt & 0x80) { memset(out, 0xff, 44 * sizeof(u16)); return; }
-  const bool sample_time = (y & 7) == 0;
+  const bool sample_time = gpsp_wide_measure;
   const unsigned began = sample_time ? gpsp_wide_clock() : 0;
+  if (gpsp_wide_center_ui()) {
+    memset(out, 0, 44 * sizeof(u16));
+    if (sample_time) gpsp_wide_render_us += gpsp_wide_clock() - began;
+    return;
+  }
   object_lists = &margin_objects;
-  if (margin_objects_dirty) { order_obj(mode, true); margin_objects_dirty = false; }
+  static unsigned previous_mode = 8;
+  if ((dispcnt & 0x9000) && (margin_objects_dirty || previous_mode != mode)) {
+    order_obj(mode, true);
+    margin_objects_dirty = false;
+    previous_mode = mode;
+  }
   order_layers((dispcnt >> 8) & active_layers[mode], y);
   wide_pass = true;
   for (unsigned side = 0; side < 2; ++side) {
     wide_bias = side ? 240 : -22;
-    u16 scratch[2 * GBA_SCREEN_PITCH];
+    auto *strip = out + side * 22;
+    if (!(dispcnt & 0xe000)) {
+      render_scanline_conditional(0, 22, strip);
+      continue;
+    }
     for (unsigned first = 0, last; first < 22; first = last) {
       const int mask = wide_window_mask(wide_bias + int(first), y, dispcnt);
-      for (last = first + 1; last < 22 && wide_window_mask(wide_bias + int(last), y, dispcnt) == mask; ++last) {}
-      if (mask < 0) render_windowobj_pass(scratch, first, last);
-      else render_scanline_conditional(first, last, scratch, mask);
+      // A left margin has no horizontal window boundaries. On the right,
+      // only a wrapped start/end or a start above 240 can split the strip.
+      last = 22;
+      if (side) for (unsigned win = 0; win < 2; ++win) {
+        if (!(dispcnt & (0x2000u << win))) continue;
+        const u32 h = read_ioreg(REG_WINxH(win));
+        const int l = int(h >> 8) - 240, r = int(h & 255) - 240;
+        if (l > int(first) && l < int(last)) last = l;
+        if (r > int(first) && r < int(last)) last = r;
+      }
+      if (mask < 0) {
+        u16 scratch[2 * GBA_SCREEN_PITCH];
+        render_windowobj_pass(scratch, first, last);
+        memcpy(strip + first, scratch + first, (last - first) * sizeof(u16));
+      } else render_scanline_conditional(first, last, strip, mask);
     }
-    memcpy(out + side * 22, scratch, 22 * sizeof(u16));
   }
   wide_pass = false;
   wide_bias = 0;
   object_lists = &native_objects;
-  if (sample_time) gpsp_wide_render_us += 8 * (gpsp_wide_clock() - began);
+  if (sample_time) gpsp_wide_render_us += gpsp_wide_clock() - began;
 }
 
 void update_scanline(void)
@@ -127,7 +156,7 @@ edit('    render_scanline_window(screen_offset);', '''    render_scanline_window
   if (gpsp_wide_enabled && vcount < 160) render_wide_margins(vcount, video_mode, dispcnt);''')
 path.write_text(source)
 
-# Call the frontend only at the confirmed visibility calls and their returns.
+# Observe confirmed visibility calls, cinematic commands and the map decoder.
 # gpSP still executes the original Thumb calls and charges their normal cycles.
 path = root / 'cpu_threaded.c'
 source = path.read_text()
@@ -138,13 +167,31 @@ edit('    thumb_base_cycles();', '''    thumb_base_cycles();
 
 #if defined(VITA) && defined(ARM_ARCH)
     switch (pc) {
-    case 0x08030bd2: case 0x08030bd6: case 0x08030be4: case 0x08030be8:
-      generate_update_pc(pc);
-      generate_function_far_call(armfn_m3wide_actor);
+    case 0x080106cc:  // room graphics and decompressed tile data
+    case 0x0801de30: case 0x0801df88:  // scripted camera pans
+    case 0x0801e2ac: case 0x0801e8fc:  // camera follow and directed movement
+    case 0x08020790:                  // full-screen scripted presentation
+    case 0x08035600: case 0x080357cc:  // actor-test scope
+    case 0x080357d0: case 0x08035820:  // both actual overlap entries
+    case 0x08030bd6: case 0x08030be8:  // scenery object returns
+    case 0x080356a6: case 0x080356ce: case 0x080356ea: case 0x08035730:
+    case 0x08035756: case 0x0803577c: case 0x080357ac: case 0x080357c2:
+      ++gpsp_wide_jit_sites;
+      translation_ptr = gpsp_wide_emit_actor(translation_ptr, pc);
       break;
     }
 #endif''')
-path.write_text(before + source)
+path.write_text(before + '''#if defined(VITA) && defined(ARM_ARCH)
+extern unsigned gpsp_wide_jit_sites;
+// Shared by actual Thumb block translation and the ARM smoke test.
+__attribute__((noinline)) u8 *gpsp_wide_emit_actor(u8 *translation_ptr, u32 pc)
+{
+  generate_update_pc(pc);
+  generate_function_far_call(armfn_m3wide_actor);
+  return translation_ptr;
+}
+#endif
+''' + source)
 
 path = root / 'arm/arm_emit.h'
 source = path.read_text()

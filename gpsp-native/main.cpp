@@ -54,10 +54,14 @@ vita2d_texture* texture;
 #ifdef GPSP_WIDESCREEN
 vita2d_texture* wide_texture;
 m3wide::Presentation widescreen;
-m3wide::Mode display_mode = m3wide::Mode::forced;
+m3wide::Mode display_mode = m3wide::Mode::enhanced;
+m3wide::CinematicBorders cinematic;
 unsigned long long extended_frames, extra_ppu_us, widescreen_us;
+unsigned measured_frames, wide_frame_clock;
 #endif
 gpsp_audio::AudioOutput audio;
+std::uint64_t last_audio_production, worst_production_gap, late_frames, pacing_rebases;
+bool audio_this_frame;
 std::uint8_t* battery;
 std::array<std::uint8_t, save_size> saved;
 
@@ -164,14 +168,29 @@ void video(const void* pixels, unsigned w, unsigned h, std::size_t pitch) {
     if (!pixels || w != width || h != height || pitch < width * 2) return;
     auto* target = texture;
 #ifdef GPSP_WIDESCREEN
-    if (wide_texture && display_mode != m3wide::Mode::original) {
-        const m3wide::Memory memory{ewram, vram, palette_ram_converted, io_registers, oam_ram};
+    const bool enhanced = wide_texture && display_mode == m3wide::Mode::enhanced;
+    const bool forced = wide_texture && (display_mode == m3wide::Mode::forced || enhanced);
+    const auto signal = m3wide::cinematic_signal();
+    if (enhanced) cinematic.update(signal, sceKernelGetProcessTimeWide());
+    static bool have_field_edges;
+    const bool showing_edges = enhanced && cinematic.width() < float(m3wide::margin);
+    // The menu can replace the GBA tilemaps before the closing animation ends.
+    // Keep the preceding gameplay strips in the same texture until masked.
+    const bool keep_pause_edges = showing_edges && signal.pause && !signal.ready && have_field_edges;
+    have_field_edges = showing_edges && (keep_pause_edges || (signal.ready && !signal.battle));
+    const m3wide::Memory memory{ewram, vram, palette_ram_converted, io_registers, oam_ram};
+    if (forced) {
+        w = m3wide::wide_width;
+        target = wide_texture;
+        if (m3wide::gpsp_wide_measure && m3wide::gpsp_wide_scanlines == height) {
+            extra_ppu_us += m3wide::gpsp_wide_render_us;
+            ++measured_frames;
+        }
+        if (!enhanced || showing_edges) ++extended_frames;
+    } else if (wide_texture && display_mode == m3wide::Mode::automatic) {
         const auto start = sceKernelGetProcessTimeWide();
-        const bool forced = display_mode == m3wide::Mode::forced;
-        const auto view = forced ? widescreen.forced(pixels, pitch, memory)
-                                 : widescreen.compose(true, pixels, pitch, memory);
+        const auto view = widescreen.compose(true, pixels, pitch, memory);
         widescreen_us += sceKernelGetProcessTimeWide() - start;
-        if (forced) extra_ppu_us += m3wide::gpsp_wide_render_us;
         pixels = view.pixels;
         w = view.width;
         pitch = view.pitch;
@@ -185,6 +204,14 @@ void video(const void* pixels, unsigned w, unsigned h, std::size_t pitch) {
     auto* destination = static_cast<std::uint8_t*>(vita2d_texture_get_datap(target));
     const auto stride = vita2d_texture_get_stride(target);
     const auto* source = static_cast<const std::uint8_t*>(pixels);
+#ifdef GPSP_WIDESCREEN
+    if (forced) {
+        const auto start = sceKernelGetProcessTimeWide();
+        widescreen.forced_into(reinterpret_cast<std::uint16_t*>(destination), stride / 2, pixels, pitch,
+                               memory, keep_pause_edges);
+        widescreen_us += sceKernelGetProcessTimeWide() - start;
+    } else
+#endif
     for (unsigned y = 0; y < height; ++y)
         std::memcpy(destination + y * stride, source + y * pitch, w * 2);
     const float scale = fit_display ? std::min(960.f / w, 544.f / height) : 3.f;
@@ -192,12 +219,28 @@ void video(const void* pixels, unsigned w, unsigned h, std::size_t pitch) {
     vita2d_clear_screen();
     vita2d_draw_texture_scale(target, (960 - w * scale) / 2, (544 - height * scale) / 2,
                              scale, scale);
+#ifdef GPSP_WIDESCREEN
+    if (enhanced) {
+        const float border = cinematic.width() * scale;
+        if (border > 0) {
+            const float left = (960 - w * scale) / 2, top = (544 - height * scale) / 2;
+            vita2d_draw_rectangle(left, top, border, height * scale, RGBA8(0, 0, 0, 255));
+            vita2d_draw_rectangle(960 - left - border, top, border, height * scale, RGBA8(0, 0, 0, 255));
+        }
+    }
+#endif
     vita2d_end_drawing();
     vita2d_swap_buffers();
     rendered = true;
 }
 
 std::size_t audio_batch(const std::int16_t* samples, std::size_t frames) {
+    if (frames && !audio_this_frame) {
+        const auto now = sceKernelGetProcessTimeWide();
+        if (last_audio_production) worst_production_gap = std::max(worst_production_gap, now - last_audio_production);
+        last_audio_production = now;
+        audio_this_frame = true;
+    }
     audio.push(samples, frames);
     return frames;
 }
@@ -222,8 +265,11 @@ void poll_input() {
     static bool wide_held;
     const bool square = pressed(SCE_CTRL_SQUARE);
     if (square && !wide_held && wide_texture) {
-        display_mode = static_cast<m3wide::Mode>((unsigned(display_mode) + 1) % 3);
-        m3wide::gpsp_wide_enabled = display_mode == m3wide::Mode::forced;
+        display_mode = static_cast<m3wide::Mode>((unsigned(display_mode) + 1) % unsigned(m3wide::Mode::count));
+        cinematic = {};
+        m3wide::gpsp_wide_enabled = display_mode == m3wide::Mode::forced ||
+                                    display_mode == m3wide::Mode::enhanced;
+        m3wide::gpsp_wide_allow_actors = m3wide::gpsp_wide_enabled;
         m3wide::gpsp_wide_scanlines = m3wide::gpsp_wide_render_us = 0;
         std::fprintf(stderr, "display_mode=%s\n", m3wide::mode_name(display_mode));
     }
@@ -288,13 +334,21 @@ void play() {
             batch_start = translated_frames;
             frames = 0;
             fractional = 0;
+            last_audio_production = 0;
             vita::startup_checkpoint(paused ? "suspended" : "resumed");
         }
         if (paused) { sceKernelDelayThreadCB(10000); continue; }
 
 #ifdef GPSP_WIDESCREEN
-        if (m3wide::gpsp_wide_enabled) m3wide::gpsp_wide_scanlines = m3wide::gpsp_wide_render_us = 0;
+        m3wide::gpsp_wide_enabled = display_mode == m3wide::Mode::forced ||
+            (display_mode == m3wide::Mode::enhanced && cinematic.prepare_margins());
+        m3wide::gpsp_wide_allow_actors = m3wide::gpsp_wide_enabled;
+        m3wide::gpsp_wide_scanlines = m3wide::gpsp_wide_render_us = 0;
+        if (m3wide::gpsp_wide_enabled) {
+            m3wide::gpsp_wide_measure = (wide_frame_clock++ % 60) == 0;
+        }
 #endif
+        audio_this_frame = false;
         retro_run();
         audio.end_frame();
         ++frames;
@@ -304,14 +358,24 @@ void play() {
                 frames * 1000000.0 / (now - log_start), translated_frames > batch_start ? "active" : "inactive",
                 static_cast<unsigned long long>(translated_frames - batch_start));
             audio.log();
+            std::fprintf(stderr, "pacing audio_max_gap_us=%llu late_frames=%llu rebases=%llu\n",
+                         static_cast<unsigned long long>(worst_production_gap),
+                         static_cast<unsigned long long>(late_frames), static_cast<unsigned long long>(pacing_rebases));
+            worst_production_gap = late_frames = pacing_rebases = 0;
 #ifdef GPSP_WIDESCREEN
             std::fprintf(stderr, "display_mode=%s ", m3wide::mode_name(display_mode));
-            if (display_mode == m3wide::Mode::forced) m3wide::log_forced(extended_frames, extra_ppu_us, widescreen_us);
+            if (display_mode == m3wide::Mode::forced || display_mode == m3wide::Mode::enhanced) {
+                if (display_mode == m3wide::Mode::enhanced)
+                    std::fprintf(stderr, "border_px=%.1f ", cinematic.width());
+                std::fprintf(stderr, "measured_ppu_frames=%u ", measured_frames);
+                m3wide::log_forced(extended_frames, extra_ppu_us, widescreen_us);
+            }
             else std::fprintf(stderr, "scene=%s map=%04x frames=%llu compositor_us=%llu validation=%s\n",
                 display_mode == m3wide::Mode::automatic ? "automatic-field" : "native-ppu",
                 unsigned(ewram[0x281e4]) | (unsigned(ewram[0x281e5]) << 8), extended_frames, widescreen_us,
                 display_mode == m3wide::Mode::original ? "off" : m3wide::status_name(widescreen.status()));
-            extended_frames = extra_ppu_us = widescreen_us = 0;
+            extended_frames = extra_ppu_us = widescreen_us = measured_frames = 0;
+            m3wide::log_actors();
 #endif
             std::fflush(stderr);
             log_start = now;
@@ -327,7 +391,14 @@ void play() {
         fractional %= clock_hz;
         const auto after = sceKernelGetProcessTimeWide();
         if (deadline > after) sceKernelDelayThreadCB(static_cast<unsigned>(deadline - after));
-        else if (after - deadline > 20000) deadline = after;
+        else {
+            ++late_frames;
+            constexpr auto frame_us = frame_ticks * 1000000 / clock_hz;
+            if (after - deadline > 2 * frame_us) {
+                deadline = after - frame_us;
+                ++pacing_rebases;
+            }
+        }
     }
     if (power_slot >= 0) scePowerUnregisterCallback(callback);
     if (callback >= 0) sceKernelDeleteCallback(callback);
