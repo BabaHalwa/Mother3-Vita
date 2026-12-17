@@ -4,6 +4,13 @@
 /private/
 /logs/
 /sce_sys/
+/video/
+/sounds/
+/dumps/
+*.psp2dmp
+*.mp3
+*.mp4
+*.pcm
 /build*/
 /upstream/
 /out/
@@ -49,3 +56,4 @@ id_ed25519
 *.pem
 *.p12
 *.pfx
+!/gpsp-native/fonts/strawberry.bin

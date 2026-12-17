@@ -2,9 +2,13 @@
 
 The frontend and its logging helper are provided under GPL-2.0-only as part of this application. gpSP is pinned to `6d362f608b1ea758062c8a0720f921946229ecf6`. The build uses its Vita ARM dynarec and the original GBA clock. Distribute the corresponding source archive alongside any distributed VPK.
 
-Install `mother3-gpsp.vpk` (`M3VT00006`) with VitaShell. The Vita VM executable cache uses the upstream Vita implementation and the VPK needs unsafe-homebrew permission. Copy your English v1.3a `mother3.gba` and `gba_bios.bin` into `ux0:data/mother3/`. Triangle toggles aspect-preserving scaling. START+SELECT opens and closes the quick menu. Use Cross to select and Circle to go back. Exit Game saves battery progress. The application writes 64 KiB raw battery saves to `mother3-gpsp.sav`; it can import `mother3.srm` or `mother3.sav` on first use. The log is `gpsp-native.log` in the same directory.
+The quick menu uses Fredoka and Pixelify Sans under the SIL Open Font License. Their license texts and static font instances are in `fonts/`. With Pillow installed, run `python3 gpsp-native/fonts/bake.py` to regenerate the packaged glyph atlas.
 
-From WSL run `bash gpsp-native/build.sh`. This runs at most two compile jobs. For a private build, the VitaSDK and previously built vita2d archive are expected at their workspace paths. To rebuild vita2d from the corresponding source archive, run `make -C audit-src/libvita2d/libvita2d -j2` with the VitaSDK `bin` on `PATH` before invoking the build script.
+See the [installation and controls](../README.md). Exit Game saves battery progress. The application writes 64 KiB raw battery saves to `ux0:data/mother3/mother3-gpsp.sav` and can import `mother3.srm` or `mother3.sav` on first use.
+
+From WSL, set `VITASDK` to your SDK path and run `bash gpsp-native/build.sh --wide` from the source archive root. The build uses CMake, Ninja, Python 3, GNU Make, the VitaSDK zlib package and the bundled gpSP and libvita2d sources. Install the VitaSDK dependency packages required by the bundled libvita2d Makefile. The build uses at most two compile jobs and produces `build-gpsp-wide/mother3-gpsp-wide.vpk` with title ID `M3VT00007`. The archive includes the zlib source and VitaSDK package recipe under `third-party/zlib-vita/`.
+
+To build a private package, use FFmpeg and FFprobe to prepare your own media with `bash gpsp-native/prepare_media.sh` and set `GPSP_PRIVATE_MEDIA_DIR="$PWD/private/mother3-v2.0/media"`. You can also set `GPSP_PRIVATE_LIVEAREA_DIR="$PWD/sce_sys"` to use your own custom artwork. Leave both variables unset for the redistribution build. A private `CREDITS.md` placed in the media directory is used in the private VPK.
 
 The audio log reports stereo frames at the source and after resampling, queue depth, clipped samples, underruns, and the audio-only rate correction. Playback starts with 2,048 frames (42.7 ms) buffered at 48 kHz. The host audio test is `c++ -O2 -std=c++17 -pthread gpsp-native/audio_test.cpp -o build-gpsp-native/audio-test && build-gpsp-native/audio-test`.
 

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only
 #include "audio_output.h"
+#include "media.h"
 #include "quick_menu.h"
 #include "persistence.h"
 #include "logging.h"
@@ -62,6 +63,7 @@ float last_border, current_fps;
 quick::Menu menu;
 quick::ChordInput hotkey;
 bool suppress_input, menu_audio, menu_save_pending;
+bool intro_skip_held;
 unsigned previous_pad;
 quick::Action menu_action=quick::Action::none;
 bool have_field_edges;
@@ -264,20 +266,25 @@ bool environment(unsigned command, void* data) {
 void present() {
     auto* target=last_texture;
     const auto w=last_width;
-    const float scale = fit_display ? std::min(960.f / w, 544.f / height) : 3.f;
-    const float left=(960-w*scale)/2-184*menu.slide();
+    const float game_scale = fit_display ? std::min(960.f / w, 544.f / height) : 3.f;
+    const float preview_scale=std::min(490.f/w,300.f/height);
+    const float layout=menu.integrated();
+    const float scale=game_scale+(preview_scale-game_scale)*layout;
+    const float center=480-184*menu.slide();
+    const float left=center+(273-center)*layout-w*scale/2;
+    const float top=272+(270-272)*layout-height*scale/2;
     const auto draw_start = sceKernelGetProcessTimeWide();
 
     vita2d_start_drawing();
     vita2d_clear_screen();
-    if (target) vita2d_draw_texture_scale(target, left, (544 - height * scale) / 2,
-                             scale, scale);
+    menu.draw_preview(false,left,top,w*scale,height*scale);
+    if (target) vita2d_draw_texture_scale(target,left,top,scale,scale);
     const float border=last_border*scale;
     if (border>0) {
-        const float top=(544-height*scale)/2;
         vita2d_draw_rectangle(left,top,border,height*scale,RGBA8(0,0,0,255));
         vita2d_draw_rectangle(left+w*scale-border,top,border,height*scale,RGBA8(0,0,0,255));
     }
+    menu.draw_preview(true,left,top,w*scale,height*scale);
     menu.draw();
     menu.draw_fps(current_fps);
     vita2d_end_drawing();
@@ -372,12 +379,16 @@ void poll_input() {
     SceCtrlData pad{};
     buttons=0;
     if (sceCtrlPeekBufferPositive(0,&pad,1)<=0) return;
+    if (intro_skip_held) {
+        intro_skip_held=pad.buttons!=0;
+        return;
+    }
     bool toggle;
     const auto physical=hotkey.update(pad.buttons,toggle);
     const auto pressed=physical&~previous_pad;
     previous_pad=physical;
     if (toggle) { menu.toggle(); suppress_input=true; return; }
-    if (menu.open || menu.position>0) {
+    if (menu.open || menu.position>0 || menu_audio) {
         if (!suppress_input) {
             const auto before=menu.settings;
             const auto action=menu.input(pressed);
@@ -385,6 +396,7 @@ void poll_input() {
             if (std::memcmp(&before,&menu.settings,sizeof before)) apply_settings();
         }
         if (!pad.buttons) suppress_input=false;
+        menu.scroll_input(suppress_input?0:pad.buttons,suppress_input?0:int(pad.ly)-128);
         return;
     }
     if (suppress_input) {
@@ -513,6 +525,7 @@ void service_menu_storage(bool scan) {
     if (!scan && action==quick::Action::none && !menu.dirty && !save_flash) return;
     job.scan=scan;
     job.action=action;
+    if (action!=quick::Action::none) menu.status=nullptr;
     job.slot=menu.slot;
     job.success=false;
     job.write_settings=menu.dirty;
@@ -555,7 +568,6 @@ void persist_on_pause_or_exit() {
 void play() {
     storage.start();
     storage.job.state.resize(retro_serialize_size());
-    persistence::load_settings(menu.settings);
     bool slots_scanned=false;
     if (!menu.init()) vita::startup_checkpoint("quick menu font unavailable");
     apply_settings();
@@ -579,8 +591,11 @@ void play() {
         if (pause_changed) {
             pause_changed = false;
             persist_on_pause_or_exit();
-            if (paused) audio.pause();
-            else if (!menu_audio) {
+            if (paused) {
+                if (menu_audio) media::suspend_menu_audio();
+                else audio.pause();
+            } else if (menu_audio) media::start_menu_audio();
+            else {
                 audio.close();
                 audio.open(audio_rate);
             }
@@ -595,12 +610,16 @@ void play() {
         const auto ui_start=sceKernelGetProcessTimeWide();
         poll_input();
         menu.animate(ui_start);
-        if (menu.open || menu.position>0) {
+        if (menu.open || menu.position>0 || menu_audio) {
             if (!menu_audio) {
                 audio.close();
+                media::start_menu_audio();
                 menu_audio=true;
                 menu_save_pending=true;
             }
+            media::update_menu_audio(menu.settings,menu.open,menu.take_sound());
+        }
+        if (menu.open || menu.position>0 || (menu_audio && media::menu_fading())) {
             const bool scan=!slots_scanned && menu_action==quick::Action::none && storage.thread>=0 &&
                 !storage.busy.load(std::memory_order_acquire);
             service_menu_storage(scan);
@@ -613,11 +632,12 @@ void play() {
         }
         service_menu_storage(false);
         if (menu_audio) {
+            media::stop_menu_audio();
             audio.open(audio_rate);
             menu_audio=false;
             suppress_input=true;
             buttons=0;
-            deadline=log_start=ui_start;
+            deadline=log_start=sceKernelGetProcessTimeWide();
             frames=fractional=0;
             batch_start=translated_frames;
             last_audio_production=0;
@@ -714,6 +734,7 @@ void play() {
             }
         }
     }
+    if (menu_audio) media::stop_menu_audio();
     persist_on_pause_or_exit();
     storage.stop();
     if (rendered) vita2d_wait_rendering_done();
@@ -760,6 +781,18 @@ extern "C" int __wrap_sceKernelSyncVMDomain(SceUID block, void* address, SceSize
 int main() {
     vita::start_log(log_path);
     if (!validate(rom, 32 * 1024 * 1024, persistence::rom_crc) || !validate(bios, 16384, persistence::bios_crc)) return 1;
+    graphics_ready = vita2d_init_advanced(64 * 1024) == 1;
+    if (!graphics_ready) {
+        vita::startup_checkpoint("startup failed: GXM");
+        return 1;
+    }
+    vita2d_set_clear_color(0xff000000u);
+    vita2d_set_vblank_wait(0);
+    sceCtrlSetSamplingMode(SCE_CTRL_MODE_ANALOG);
+    persistence::load_settings(menu.settings);
+    // Finish firmware playback and close its decoder before gpSP opens the VM domain.
+    intro_skip_held=menu.settings.startup_intro && media::play_intro();
+
     retro_set_environment(environment);
     retro_set_video_refresh(video);
     retro_set_audio_sample(audio_sample);
@@ -780,11 +813,8 @@ int main() {
             if (!load_save(save) && !load_save(previous_save) &&
                 !load_save("ux0:data/mother3/mother3.srm") && !load_save("ux0:data/mother3/mother3.sav"))
                 std::memcpy(saved.data(), battery, save_size);
-            graphics_ready = vita2d_init_advanced(64 * 1024) == 1;
-            if (graphics_ready) texture = vita2d_create_empty_texture_format(width, height, SCE_GXM_TEXTURE_FORMAT_R5G6B5);
-            if (texture && audio.open(audio_rate)) {
-                vita2d_set_clear_color(0xff000000u);
-                vita2d_set_vblank_wait(0);
+            texture = vita2d_create_empty_texture_format(width, height, SCE_GXM_TEXTURE_FORMAT_R5G6B5);
+            if (texture) {
                 vita2d_texture_set_filters(texture, SCE_GXM_TEXTURE_FILTER_POINT, SCE_GXM_TEXTURE_FILTER_POINT);
 #ifdef GPSP_WIDESCREEN
                 wide_texture = vita2d_create_empty_texture_format(m3wide::wide_width, height, SCE_GXM_TEXTURE_FORMAT_R5G6B5);
@@ -795,12 +825,13 @@ int main() {
                     vita::startup_checkpoint("wide texture allocation failed");
                 }
 #endif
-                sceCtrlSetSamplingMode(SCE_CTRL_MODE_ANALOG);
-                std::fprintf(stderr, "gpSP ARM dynarec enabled; core_fps=%.6f source_audio_hz=%u\n",
-                             info.timing.fps, audio_rate);
-                play();
-                flush_save(battery);
-                result = 0;
+                if (audio.open(audio_rate)) {
+                    std::fprintf(stderr, "gpSP ARM dynarec enabled; core_fps=%.6f source_audio_hz=%u\n",
+                                 info.timing.fps, audio_rate);
+                    play();
+                    flush_save(battery);
+                    result = 0;
+                }
             }
         }
     }

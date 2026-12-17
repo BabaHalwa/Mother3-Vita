@@ -3,6 +3,7 @@
 #include <psp2/io/fcntl.h>
 #include <psp2/io/stat.h>
 #include <zlib.h>
+#include <cstddef>
 #include <cstdio>
 #include <cstring>
 #include <ctime>
@@ -112,10 +113,12 @@ bool load_settings(quick::Settings& settings) {
         if (!file) continue;
         SettingsHeader h{};
         quick::Settings candidate;
+        constexpr auto v110_size=offsetof(quick::Settings,menu_style);
+        constexpr auto v111_size=offsetof(quick::Settings,startup_intro);
         const bool ok=std::fread(&h,sizeof h,1,file)==1 && h.magic==settings_magic &&
-            h.version==format_version && h.size==sizeof candidate &&
-            std::fread(&candidate,sizeof candidate,1,file)==1 && std::fgetc(file)==EOF &&
-            h.checksum==crc(&candidate,sizeof candidate) && candidate.valid();
+            h.version==format_version && (h.size==sizeof candidate || h.size==v110_size || h.size==v111_size) &&
+            std::fread(&candidate,h.size,1,file)==1 && std::fgetc(file)==EOF &&
+            h.checksum==crc(&candidate,h.size) && candidate.valid();
         std::fclose(file);
         if (ok) { settings=candidate; return true; }
     }

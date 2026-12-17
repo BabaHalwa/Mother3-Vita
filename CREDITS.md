@@ -1,8 +1,37 @@
-# Credits
+# Mother 3 for Vita — Credits
 
-- Original MOTHER 3 by Shigesato Itoi, Nintendo, HAL Laboratory and Brownie Brown. [Original-game acknowledgments](https://mother3.fobby.net/)
-- English fan translation by the MOTHER 3 Fan Translation team, including Clyde “Tomato” Mandelin, Chewy and Jeffman, with Lorenzooone’s v1.3 update and subsequent fixes. [Translation team’s release notes](https://mother3.fobby.net/blog/) · [Updated patch release](https://github.com/Lorenzooone/M3_Eng_1_3/releases/tag/1.3)
-- Desktop integration by josiahg2502-glitch and Mother3Recomp contributors. [Mother3Recomp credits](https://github.com/josiahg2502-glitch/Mother3Recomp/blob/d50215580540f08d093c8decc478838f26b7e9ae/CREDITS.md)
-- GBARecomp and ARM guest tooling by Matthew Stanley and contributors. [GBARecomp license](https://github.com/mstan/gbarecomp/blob/e353848ca8e82e7860469a235784a000102e7781/LICENSE) · [Third-party attribution](https://github.com/mstan/gbarecomp/blob/e353848ca8e82e7860469a235784a000102e7781/THIRD_PARTY_ATTRIBUTION.md)
-- The modern Vita HLE candidate uses GBARecomp revision `d9c51c42d696b36479aedd242ed6f15dc48a5ff1`. [Modern runtime license](https://github.com/mstan/gbarecomp/blob/d9c51c42d696b36479aedd242ed6f15dc48a5ff1/LICENSE) · [Modern runtime attribution](https://github.com/mstan/gbarecomp/blob/d9c51c42d696b36479aedd242ed6f15dc48a5ff1/THIRD_PARTY_ATTRIBUTION.md)
-- Vita toolchain and platform headers by the VitaSDK contributors. [VitaSDK](https://vitasdk.org/)
+## Vita adaptation
+
+BabaHalwa — development, interface, enhancements, menu music and sound effects.
+
+## Original game and English translation
+
+- Shigesato Itoi, Nobuhiro Imagawa, Shogo Sakai, Nintendo, HAL Laboratory, Brownie Brown and the original MOTHER 3 development team. [Original staff credits](https://raido.moe/staff/gba/gba_mother_3.html)
+- Clyde "Tomato" Mandelin, JeffMan, Chewy, Lorenzooone and the MOTHER 3 Fan Translation Team. [Team credits](https://mother3.fobby.net/or/) · [English patch updates](https://github.com/Lorenzooone/M3_Eng_1_3)
+
+## Engine, libraries and tools
+
+- gpSP by Exophase, notaz, davidgfnet and the gpSP and Libretro contributors, pinned at `6d362f608b1ea758062c8a0720f921946229ecf6`. The Vita frontend and the gpSP integration are provided under GPL-2.0. [gpSP source and license](https://github.com/libretro/gpsp/tree/6d362f608b1ea758062c8a0720f921946229ecf6)
+- libvita2d by Sergi Granell (xerpi) and contributors, MIT. [Pinned source and license](https://github.com/xerpi/libvita2d/tree/a8f15ab09d5233f0a4e4ad0e8f6ade0da888cbed)
+- zlib by Jean-loup Gailly and Mark Adler, zlib license. [VitaSDK zlib package recipe](https://github.com/vitasdk/packages/tree/master/zlib)
+- VitaSDK contributors, including the Vita platform headers and system import stubs. Startup playback uses the Vita's native SceAvPlayer API. [VitaSDK](https://vitasdk.org/) · [AVPlayer API](https://docs.vitasdk.org/avplayer_8h.html)
+- Libretro and RetroArch contributors provided the reference for asynchronous Vita audio buffer ownership. Rinnegatamante and the vitaGL and OpenFMV contributors provided technical references for AVPlayer and GXM. [RetroArch audio fix](https://github.com/libretro/RetroArch/commit/3df09555d4eb807728a684a16f87f7ae9a6a1120) · [vitaGL AVPlayer sample](https://github.com/Rinnegatamante/vitaGL/blob/master/samples/video_playback/main.c) · [OpenFMV player](https://github.com/Rinnegatamante/OpenFMV/blob/master/player.c)
+- FFmpeg and x264 contributors. These are offline tools used to prepare the private media. [FFmpeg](https://ffmpeg.org/) · [x264](https://www.videolan.org/developers/x264.html)
+
+## Widescreen research and special thanks
+
+- josiahg2502-glitch and the Mother3Recomp contributors for documenting the widescreen approach. [Mother3Recomp design reference](https://github.com/josiahg2502-glitch/Mother3Recomp/blob/master/src/m3_widescreen.cpp)
+- Matthew Stanley (mstan) and the GBARecomp contributors for early experiments. [GBARecomp](https://github.com/mstan/gbarecomp)
+- robin994 and the LiveArea Designer contributors. [LiveArea Designer](https://github.com/robin994/LiveAreaDesigner)
+
+## Startup music
+
+“Landscapes” by Ian Aisling. Music provided by Uppbeat for the optional private intro. [Track](https://uppbeat.io/music/tracks/ian-aisling/landscapes)
+
+The redistribution package excludes the private startup video, menu sound files and custom LiveArea artwork.
+
+## Typography
+
+- Fredoka by Milena Brandão, Hafontia and the Fredoka Project Authors. [Font metadata](https://github.com/google/fonts/blob/main/ofl/fredoka/METADATA.pb)
+- Pixelify Sans by Stefie Justprince and the Pixelify Sans Project Authors. [Font metadata](https://github.com/google/fonts/blob/main/ofl/pixelifysans/METADATA.pb)
+- Both fonts are distributed under the SIL Open Font License 1.1. The complete licenses are included in `gpsp-native/fonts/` and the VPK's `licenses/` directory.
