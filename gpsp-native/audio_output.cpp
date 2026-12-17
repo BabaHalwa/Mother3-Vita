@@ -178,9 +178,9 @@ void AudioOutput::end_frame() {
     }
 }
 
-void AudioOutput::log() {
+void AudioOutput::log(std::FILE* output) {
     const auto depth = ring_.depth();
-    std::fprintf(stderr, "audio queued=%u queue_min=%u queue_max=%u primed=%u correction_ppm=%d "
+    std::fprintf(output, "audio queued=%u queue_min=%u queue_max=%u primed=%u correction_ppm=%d "
                  "source_hz=%u input_frames=%llu resampled_frames=%llu clipped_samples=%llu "
                  "output_frames=%u underruns=%u grace_recovered=%u dropped_frames=%llu output_rc=%08x\n", depth,
                  queued_min_ == capacity ? depth : queued_min_, queued_max_ == 0 ? depth : queued_max_,

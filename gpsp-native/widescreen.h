@@ -4,6 +4,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <cstdio>
 
 namespace m3wide {
 
@@ -25,11 +26,11 @@ struct Memory {
 };
 
 enum class Status { off, display, overlay, memory, map, tilemap, edge, object, seam, wide };
-enum class Mode { original, automatic, forced, enhanced, count };
+enum class Mode { normal, enhanced };
 const char* status_name(Status status);
 const char* mode_name(Mode mode);
-void log_forced(unsigned long long frames, unsigned long long scanline_us, unsigned long long frontend_us);
-void log_actors();
+void log_forced(std::FILE* output, unsigned long long frames, unsigned long long scanline_us, unsigned long long frontend_us);
+void log_actors(std::FILE* output);
 
 extern "C" int gpsp_wide_enabled;
 extern "C" int gpsp_wide_allow_actors;
@@ -52,7 +53,7 @@ CinematicSignal cinematic_signal();
 
 class CinematicBorders {
 public:
-    void update(CinematicSignal signal, std::uint64_t now);
+    void update(CinematicSignal signal, std::uint64_t now, bool enhanced = true);
     bool prepare_margins() const { return position_ < duration || !closing_; }
     float width() const;
 

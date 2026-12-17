@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only
 #pragma once
+#include <cstdio>
 
 #include "audio_stream.h"
 
@@ -13,7 +14,7 @@ public:
     void pause() { paused_.store(true, std::memory_order_release); }
     void push(const std::int16_t* samples, std::size_t count);
     void end_frame();
-    void log();
+    void log(std::FILE* output);
 
 private:
     static int run(unsigned size, void* args);

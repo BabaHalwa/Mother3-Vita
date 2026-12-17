@@ -17,6 +17,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cstdarg>
 #include <cstdint>
 #include <cstdio>
@@ -35,6 +36,7 @@ extern std::uint16_t palette_ram_converted[], io_registers[], oam_ram[];
 }
 
 namespace {
+constexpr char log_path[] = "ux0:data/mother3/gpsp-native.log";
 constexpr char directory[] = "ux0:data/mother3";
 constexpr char rom[] = "ux0:data/mother3/mother3.gba";
 constexpr char bios[] = "ux0:data/mother3/gba_bios.bin";
@@ -49,7 +51,8 @@ SceUID vm_block = -1;
 bool vm_open;
 unsigned audio_rate;
 std::uint16_t buttons;
-bool fit_display, quit, paused, pause_changed, graphics_ready, rendered;
+bool fit_display = true;
+bool quit, paused, pause_changed, graphics_ready, rendered;
 vita2d_texture* texture;
 #ifdef GPSP_WIDESCREEN
 vita2d_texture* wide_texture;
@@ -104,13 +107,13 @@ bool load_save(const char* path) {
     return ok;
 }
 
-void flush_save() {
-    if (std::memcmp(saved.data(), battery, save_size) == 0) return;
-    auto* file = std::fopen(pending_save, "wb");
+void flush_save(const std::uint8_t* snapshot) {
+    if (std::memcmp(saved.data(), snapshot, save_size) == 0) return;
+    const auto file = sceIoOpen(pending_save, SCE_O_WRONLY | SCE_O_CREAT | SCE_O_TRUNC, 0666);
     bool ok = false;
-    if (file) {
-        ok = std::fwrite(battery, 1, save_size, file) == save_size;
-        ok = (std::fclose(file) == 0) && ok;
+    if (file >= 0) {
+        ok = sceIoWrite(file, snapshot, save_size) == save_size && sceIoSyncByFd(file, 0) >= 0;
+        ok = (sceIoClose(file) == 0) && ok;
     }
     if (ok) {
         SceIoStat info{};
@@ -120,9 +123,89 @@ void flush_save() {
         }
         if (ok) ok = std::rename(pending_save, save) == 0;
     }
-    if (ok) std::memcpy(saved.data(), battery, save_size);
+    if (ok) std::memcpy(saved.data(), snapshot, save_size);
     else vita::startup_checkpoint("battery save write failed");
 }
+
+// The main thread owns the mailbox until it publishes a job. The worker
+// releases it only after writing the immutable save snapshot and log batch.
+struct Storage {
+    std::array<std::uint8_t, save_size> snapshot;
+    std::array<char, 4096> log{};
+    std::atomic<bool> busy{false}, stopping{false};
+    bool save_pending = false;
+    std::atomic<unsigned> save_us{0}, log_us{0};
+    SceUID thread = -1, signal = -1;
+
+    static int run(unsigned, void* arg) {
+        auto& self = **static_cast<Storage**>(arg);
+        for (;;) {
+            if (!self.busy.load(std::memory_order_acquire)) {
+                if (self.stopping.load(std::memory_order_acquire)) break;
+                if (self.signal >= 0) {
+                    SceUInt timeout = 250000;
+                    if (sceKernelWaitSema(self.signal, 1, &timeout) < 0) sceKernelDelayThread(1000);
+                } else sceKernelDelayThread(25000);
+                continue;
+            }
+            if (self.save_pending) {
+                const auto start = sceKernelGetProcessTimeWide();
+                flush_save(self.snapshot.data());
+                self.save_us.store(sceKernelGetProcessTimeWide() - start, std::memory_order_relaxed);
+            }
+            if (self.log[0]) {
+                const auto start = sceKernelGetProcessTimeWide();
+                if (auto* file = std::fopen(log_path, "a")) {
+                    std::fputs(self.log.data(), file);
+                    std::fclose(file);
+                }
+                self.log_us.store(sceKernelGetProcessTimeWide() - start, std::memory_order_relaxed);
+            }
+            self.busy.store(false, std::memory_order_release);
+            if (self.stopping.load(std::memory_order_acquire)) break;
+        }
+        return 0;
+    }
+
+    void start() {
+        signal = sceKernelCreateSema("gpsp-storage", 0, 0, 1, nullptr);
+        // Use the same documented priority/affinity pair as the working audio worker.
+        thread = sceKernelCreateThread("gpsp-storage", run, 0x10000100, 0x10000, 0, 0, nullptr);
+        auto* self = this;
+        const int started = thread < 0 ? thread : sceKernelStartThread(thread, sizeof self, &self);
+        std::fprintf(stderr, "storage semaphore=%08x thread=%08x start=%08x\n",
+                     unsigned(signal), unsigned(thread), unsigned(started));
+        if (started >= 0) return;
+        if (thread >= 0) sceKernelDeleteThread(thread);
+        if (signal >= 0) sceKernelDeleteSema(signal);
+        thread = signal = -1;
+    }
+
+    void submit() {
+        busy.store(true, std::memory_order_release);
+        if (signal >= 0) sceKernelSignalSema(signal, 1);
+    }
+
+    void drain() {
+        while (busy.load(std::memory_order_acquire)) sceKernelDelayThread(1000);
+    }
+
+    void stop() {
+        if (thread < 0) return;
+        drain();
+        stopping.store(true, std::memory_order_release);
+        if (signal >= 0) sceKernelSignalSema(signal, 1);
+        sceKernelWaitThreadEnd(thread, nullptr, nullptr);
+        sceKernelDeleteThread(thread);
+        if (signal >= 0) sceKernelDeleteSema(signal);
+    }
+} storage;
+
+struct FrameCost {
+    unsigned cpu, wait, upload, draw, present, audio, cache, cache_calls, wake_late, total;
+};
+FrameCost cost{}, longest{};
+unsigned previous_wake_late, longest_service_us;
 
 void core_log(retro_log_level, const char* format, ...) {
     std::va_list args;
@@ -168,44 +251,35 @@ void video(const void* pixels, unsigned w, unsigned h, std::size_t pitch) {
     if (!pixels || w != width || h != height || pitch < width * 2) return;
     auto* target = texture;
 #ifdef GPSP_WIDESCREEN
-    const bool enhanced = wide_texture && display_mode == m3wide::Mode::enhanced;
-    const bool forced = wide_texture && (display_mode == m3wide::Mode::forced || enhanced);
+    const bool use_canvas = wide_texture != nullptr;
     const auto signal = m3wide::cinematic_signal();
-    if (enhanced) cinematic.update(signal, sceKernelGetProcessTimeWide());
+    if (use_canvas) cinematic.update(signal, sceKernelGetProcessTimeWide(), display_mode == m3wide::Mode::enhanced);
     static bool have_field_edges;
-    const bool showing_edges = enhanced && cinematic.width() < float(m3wide::margin);
+    const bool showing_edges = use_canvas && cinematic.width() < float(m3wide::margin);
     // The menu can replace the GBA tilemaps before the closing animation ends.
     // Keep the preceding gameplay strips in the same texture until masked.
     const bool keep_pause_edges = showing_edges && signal.pause && !signal.ready && have_field_edges;
     have_field_edges = showing_edges && (keep_pause_edges || (signal.ready && !signal.battle));
     const m3wide::Memory memory{ewram, vram, palette_ram_converted, io_registers, oam_ram};
-    if (forced) {
+    if (use_canvas) {
         w = m3wide::wide_width;
         target = wide_texture;
         if (m3wide::gpsp_wide_measure && m3wide::gpsp_wide_scanlines == height) {
             extra_ppu_us += m3wide::gpsp_wide_render_us;
             ++measured_frames;
         }
-        if (!enhanced || showing_edges) ++extended_frames;
-    } else if (wide_texture && display_mode == m3wide::Mode::automatic) {
-        const auto start = sceKernelGetProcessTimeWide();
-        const auto view = widescreen.compose(true, pixels, pitch, memory);
-        widescreen_us += sceKernelGetProcessTimeWide() - start;
-        pixels = view.pixels;
-        w = view.width;
-        pitch = view.pitch;
-        if (w == m3wide::wide_width) {
-            target = wide_texture;
-            ++extended_frames;
-        }
+        if (showing_edges) ++extended_frames;
     }
 #endif
+    const auto wait_start = sceKernelGetProcessTimeWide();
     if (rendered) vita2d_wait_rendering_done();
+    const auto upload_start = sceKernelGetProcessTimeWide();
+    cost.wait += upload_start - wait_start;
     auto* destination = static_cast<std::uint8_t*>(vita2d_texture_get_datap(target));
     const auto stride = vita2d_texture_get_stride(target);
     const auto* source = static_cast<const std::uint8_t*>(pixels);
 #ifdef GPSP_WIDESCREEN
-    if (forced) {
+    if (use_canvas) {
         const auto start = sceKernelGetProcessTimeWide();
         widescreen.forced_into(reinterpret_cast<std::uint16_t*>(destination), stride / 2, pixels, pitch,
                                memory, keep_pause_edges);
@@ -215,12 +289,14 @@ void video(const void* pixels, unsigned w, unsigned h, std::size_t pitch) {
     for (unsigned y = 0; y < height; ++y)
         std::memcpy(destination + y * stride, source + y * pitch, w * 2);
     const float scale = fit_display ? std::min(960.f / w, 544.f / height) : 3.f;
+    const auto draw_start = sceKernelGetProcessTimeWide();
+    cost.upload += draw_start - upload_start;
     vita2d_start_drawing();
     vita2d_clear_screen();
     vita2d_draw_texture_scale(target, (960 - w * scale) / 2, (544 - height * scale) / 2,
                              scale, scale);
 #ifdef GPSP_WIDESCREEN
-    if (enhanced) {
+    if (use_canvas) {
         const float border = cinematic.width() * scale;
         if (border > 0) {
             const float left = (960 - w * scale) / 2, top = (544 - height * scale) / 2;
@@ -230,7 +306,10 @@ void video(const void* pixels, unsigned w, unsigned h, std::size_t pitch) {
     }
 #endif
     vita2d_end_drawing();
+    const auto present_start = sceKernelGetProcessTimeWide();
+    cost.draw += present_start - draw_start;
     vita2d_swap_buffers();
+    cost.present += sceKernelGetProcessTimeWide() - present_start;
     rendered = true;
 }
 
@@ -265,13 +344,7 @@ void poll_input() {
     static bool wide_held;
     const bool square = pressed(SCE_CTRL_SQUARE);
     if (square && !wide_held && wide_texture) {
-        display_mode = static_cast<m3wide::Mode>((unsigned(display_mode) + 1) % unsigned(m3wide::Mode::count));
-        cinematic = {};
-        m3wide::gpsp_wide_enabled = display_mode == m3wide::Mode::forced ||
-                                    display_mode == m3wide::Mode::enhanced;
-        m3wide::gpsp_wide_allow_actors = m3wide::gpsp_wide_enabled;
-        m3wide::gpsp_wide_scanlines = m3wide::gpsp_wide_render_us = 0;
-        std::fprintf(stderr, "display_mode=%s\n", m3wide::mode_name(display_mode));
+        display_mode = display_mode == m3wide::Mode::enhanced ? m3wide::Mode::normal : m3wide::Mode::enhanced;
     }
     wide_held = square;
 #endif
@@ -306,6 +379,8 @@ int power_event(int, int, int flags, void*) {
 }
 
 void play() {
+    storage.start();
+    if (storage.thread < 0) vita::startup_checkpoint("storage worker unavailable");
     const auto callback = sceKernelCreateCallback("gpSP power", 0, power_event, nullptr);
     const int power_slot = callback < 0 ? callback : scePowerRegisterCallback(callback);
     if (power_slot < 0) std::fprintf(stderr, "power callback registration failed: %08x\n", unsigned(power_slot));
@@ -324,7 +399,8 @@ void play() {
         }
         if (pause_changed) {
             pause_changed = false;
-            flush_save();
+            storage.drain();
+            flush_save(battery);
             if (paused) audio.pause();
             else {
                 audio.close();
@@ -340,8 +416,7 @@ void play() {
         if (paused) { sceKernelDelayThreadCB(10000); continue; }
 
 #ifdef GPSP_WIDESCREEN
-        m3wide::gpsp_wide_enabled = display_mode == m3wide::Mode::forced ||
-            (display_mode == m3wide::Mode::enhanced && cinematic.prepare_margins());
+        m3wide::gpsp_wide_enabled = wide_texture && cinematic.prepare_margins();
         m3wide::gpsp_wide_allow_actors = m3wide::gpsp_wide_enabled;
         m3wide::gpsp_wide_scanlines = m3wide::gpsp_wide_render_us = 0;
         if (m3wide::gpsp_wide_enabled) {
@@ -349,48 +424,79 @@ void play() {
         }
 #endif
         audio_this_frame = false;
+        cost = {};
+        const auto frame_start = sceKernelGetProcessTimeWide();
         retro_run();
+        const auto audio_start = sceKernelGetProcessTimeWide();
         audio.end_frame();
+        const auto end = sceKernelGetProcessTimeWide();
+        cost.audio = end - audio_start;
+        cost.total = end - frame_start;
+        cost.cpu = (audio_start - frame_start) - cost.wait - cost.upload - cost.draw - cost.present;
+        cost.wake_late = previous_wake_late;
+        if (cost.total + cost.wake_late > longest.total + longest.wake_late) longest = cost;
         ++frames;
         const auto now = sceKernelGetProcessTimeWide();
-        if (now - log_start >= 2000000) {
-            std::fprintf(stderr, "fps=%.3f arm_dynarec=%s translated_frames=%llu\n",
-                frames * 1000000.0 / (now - log_start), translated_frames > batch_start ? "active" : "inactive",
-                static_cast<unsigned long long>(translated_frames - batch_start));
-            audio.log();
-            std::fprintf(stderr, "pacing audio_max_gap_us=%llu late_frames=%llu rebases=%llu\n",
-                         static_cast<unsigned long long>(worst_production_gap),
-                         static_cast<unsigned long long>(late_frames), static_cast<unsigned long long>(pacing_rebases));
-            worst_production_gap = late_frames = pacing_rebases = 0;
-#ifdef GPSP_WIDESCREEN
-            std::fprintf(stderr, "display_mode=%s ", m3wide::mode_name(display_mode));
-            if (display_mode == m3wide::Mode::forced || display_mode == m3wide::Mode::enhanced) {
-                if (display_mode == m3wide::Mode::enhanced)
-                    std::fprintf(stderr, "border_px=%.1f ", cinematic.width());
-                std::fprintf(stderr, "measured_ppu_frames=%u ", measured_frames);
-                m3wide::log_forced(extended_frames, extra_ppu_us, widescreen_us);
+        if (storage.thread >= 0 && !storage.busy.load(std::memory_order_acquire)) {
+            storage.log[0] = 0;
+            storage.save_pending = false;
+            if (now - save_time >= 1000000) {
+                save_time = now;
+                if (std::memcmp(saved.data(), battery, save_size) != 0) {
+                    std::memcpy(storage.snapshot.data(), battery, save_size);
+                    storage.save_pending = true;
+                }
             }
-            else std::fprintf(stderr, "scene=%s map=%04x frames=%llu compositor_us=%llu validation=%s\n",
-                display_mode == m3wide::Mode::automatic ? "automatic-field" : "native-ppu",
-                unsigned(ewram[0x281e4]) | (unsigned(ewram[0x281e5]) << 8), extended_frames, widescreen_us,
-                display_mode == m3wide::Mode::original ? "off" : m3wide::status_name(widescreen.status()));
-            extended_frames = extra_ppu_us = widescreen_us = measured_frames = 0;
-            m3wide::log_actors();
+            if (now - log_start >= 2000000) {
+                if (auto* output = fmemopen(storage.log.data(), storage.log.size(), "w")) {
+                    std::fprintf(output, "fps=%.3f arm_dynarec=%s translated_frames=%llu\n",
+                        frames * 1000000.0 / (now - log_start), translated_frames > batch_start ? "active" : "inactive",
+                        static_cast<unsigned long long>(translated_frames - batch_start));
+                    audio.log(output);
+                    std::fprintf(output, "pacing audio_max_gap_us=%llu late_frames=%llu rebases=%llu\n",
+                                 static_cast<unsigned long long>(worst_production_gap),
+                                 static_cast<unsigned long long>(late_frames), static_cast<unsigned long long>(pacing_rebases));
+                    worst_production_gap = late_frames = pacing_rebases = 0;
+#ifdef GPSP_WIDESCREEN
+                    std::fprintf(output, "display_mode=%s ", m3wide::mode_name(display_mode));
+                    std::fprintf(output, "border_px=%.1f measured_ppu_frames=%u ", cinematic.width(), measured_frames);
+                    m3wide::log_forced(output, extended_frames, extra_ppu_us, widescreen_us);
+                    extended_frames = extra_ppu_us = widescreen_us = measured_frames = 0;
+                    m3wide::log_actors(output);
 #endif
-            std::fflush(stderr);
-            log_start = now;
-            batch_start = translated_frames;
-            frames = 0;
-        }
-        if (now - save_time >= 1000000) {
-            flush_save();
+                    std::fprintf(output, "slowest_frame_us=%u cpu=%u gpu_wait=%u upload=%u draw=%u present=%u audio_end=%u vm_sync=%u vm_sync_calls=%u wake_late=%u\n",
+                                 longest.total, longest.cpu, longest.wait, longest.upload, longest.draw,
+                                 longest.present, longest.audio, longest.cache, longest.cache_calls, longest.wake_late);
+                    std::fprintf(output, "storage last_save_us=%u last_log_us=%u main_service_max_us=%u\n",
+                                 storage.save_us.load(std::memory_order_relaxed),
+                                 storage.log_us.load(std::memory_order_relaxed), longest_service_us);
+                    std::fclose(output);
+                    longest_service_us = 0;
+                    longest = {};
+                    log_start = now;
+                    batch_start = translated_frames;
+                    frames = 0;
+                }
+            }
+            if (storage.log[0] || storage.save_pending) storage.submit();
+        } else if (storage.thread < 0 && now - save_time >= 1000000) {
+            flush_save(battery);
             save_time = now;
         }
         fractional += frame_ticks * 1000000;
         deadline += fractional / clock_hz;
         fractional %= clock_hz;
         const auto after = sceKernelGetProcessTimeWide();
-        if (deadline > after) sceKernelDelayThreadCB(static_cast<unsigned>(deadline - after));
+        longest_service_us = std::max(longest_service_us, static_cast<unsigned>(after - end));
+        previous_wake_late = 0;
+        if (deadline > after) {
+            auto wake = after;
+            do {
+                sceKernelDelayThreadCB(static_cast<unsigned>(deadline - wake));
+                wake = sceKernelGetProcessTimeWide();
+            } while (wake < deadline && !pause_changed);
+            if (wake > deadline) previous_wake_late = wake - deadline;
+        }
         else {
             ++late_frames;
             constexpr auto frame_us = frame_ticks * 1000000 / clock_hz;
@@ -400,6 +506,7 @@ void play() {
             }
         }
     }
+    storage.stop();
     if (power_slot >= 0) scePowerUnregisterCallback(callback);
     if (callback >= 0) sceKernelDeleteCallback(callback);
 }
@@ -429,8 +536,17 @@ extern "C" unsigned __wrap_execute_arm_translate(unsigned cycles) {
     return __real_execute_arm_translate(cycles);
 }
 
+extern "C" int __real_sceKernelSyncVMDomain(SceUID block, void* address, SceSize size);
+extern "C" int __wrap_sceKernelSyncVMDomain(SceUID block, void* address, SceSize size) {
+    const auto start = sceKernelGetProcessTimeWide();
+    const int result = __real_sceKernelSyncVMDomain(block, address, size);
+    cost.cache += sceKernelGetProcessTimeWide() - start;
+    ++cost.cache_calls;
+    return result;
+}
+
 int main() {
-    vita::start_log("ux0:data/mother3/gpsp-native.log");
+    vita::start_log(log_path);
     if (!validate(rom, 32 * 1024 * 1024, 0xe73b0f7d) || !validate(bios, 16384, 0x81977335)) return 1;
     retro_set_environment(environment);
     retro_set_video_refresh(video);
@@ -462,7 +578,7 @@ int main() {
                 wide_texture = vita2d_create_empty_texture_format(m3wide::wide_width, height, SCE_GXM_TEXTURE_FORMAT_R5G6B5);
                 if (wide_texture) vita2d_texture_set_filters(wide_texture, SCE_GXM_TEXTURE_FILTER_POINT, SCE_GXM_TEXTURE_FILTER_POINT);
                 else {
-                    display_mode = m3wide::Mode::original;
+                    display_mode = m3wide::Mode::normal;
                     m3wide::gpsp_wide_enabled = 0;
                     vita::startup_checkpoint("wide texture allocation failed");
                 }
@@ -471,7 +587,7 @@ int main() {
                 std::fprintf(stderr, "gpSP ARM dynarec enabled; core_fps=%.6f source_audio_hz=%u\n",
                              info.timing.fps, audio_rate);
                 play();
-                flush_save();
+                flush_save(battery);
                 result = 0;
             }
         }

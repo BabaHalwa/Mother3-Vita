@@ -519,8 +519,8 @@ extern "C" void gpsp_wide_actor(unsigned pc) {
     else ++actors.rejected;
 }
 
-void log_actors() {
-    std::fprintf(stderr, "actor_jit_sites=%u actor_plain=%u actor_loop=%u actor_rejected=%u actor_admitted=%u\n",
+void log_actors(std::FILE* output) {
+    std::fprintf(output, "actor_jit_sites=%u actor_plain=%u actor_loop=%u actor_rejected=%u actor_admitted=%u\n",
                  gpsp_wide_jit_sites, actors.plain, actors.looping, actors.rejected, actors.admitted);
     actors = {};
 }
@@ -532,7 +532,7 @@ const char* status_name(Status status) {
 }
 
 const char* mode_name(Mode mode) {
-    constexpr const char* names[]{"original", "automatic", "forced", "enhanced"};
+    constexpr const char* names[]{"normal", "enhanced"};
     return names[static_cast<unsigned>(mode)];
 }
 
@@ -570,7 +570,7 @@ CinematicSignal cinematic_signal() {
     return result;
 }
 
-void CinematicBorders::update(CinematicSignal signal, std::uint64_t now) {
+void CinematicBorders::update(CinematicSignal signal, std::uint64_t now, bool enhanced) {
     const unsigned elapsed = last_ ? std::min<std::uint64_t>(now - last_, duration) : 0;
     last_ = now;
     if (signal.startup) {
@@ -582,9 +582,11 @@ void CinematicBorders::update(CinematicSignal signal, std::uint64_t now) {
     }
     started_ |= signal.playable;
     if (signal.battle) {
-        latched_ = paused_ = closing_ = false;
+        latched_ = paused_ = false;
+        closing_ = !enhanced;
         exploration_frames_ = 0;
-        if (started_ && signal.ready) position_ -= std::min(position_, elapsed);
+        if (closing_) position_ = std::min(duration, position_ + elapsed);
+        else if (started_ && signal.ready) position_ -= std::min(position_, elapsed);
         return;
     }
     if (signal.cue) latched_ = true;
@@ -601,10 +603,10 @@ void CinematicBorders::update(CinematicSignal signal, std::uint64_t now) {
         return;
     }
     paused_ = false;
-    closing_ = latched_ || signal.immediate;
+    closing_ = !enhanced || latched_ || signal.immediate;
     if (!started_) {
         position_ = duration;
-        closing_ = signal.immediate;
+        closing_ = !enhanced || signal.immediate;
         return;
     }
     if (signal.immediate || (closing_ && !signal.ready)) position_ = duration;
@@ -618,15 +620,15 @@ float CinematicBorders::width() const {
     return margin * t * t * (3.f - 2.f * t);
 }
 
-void log_forced(unsigned long long frames, unsigned long long scanline_us, unsigned long long frontend_us) {
-    std::fprintf(stderr, "wide scene=%s map=%04x frames=%llu ppu_frames=%u ppu_measured_us=%llu compositor_us=%llu",
+void log_forced(std::FILE* output, unsigned long long frames, unsigned long long scanline_us, unsigned long long frontend_us) {
+    std::fprintf(output, "wide scene=%s map=%04x frames=%llu ppu_frames=%u ppu_measured_us=%llu compositor_us=%llu",
                  scene, map_id, frames, ppu_frames, scanline_us, frontend_us);
-    if (interval_warnings & bad_layout) std::fputs(" invalid_map_layout", stderr);
-    if (interval_warnings & unsure_map) std::fputs(" unconfirmed_live_map", stderr);
-    if (interval_warnings & mismatch) std::fputs(" partial_tilemap_mismatch", stderr);
-    if (interval_warnings & clipped_map) std::fputs(" outside_map_bounds", stderr);
-    if (interval_warnings & incomplete) std::fputs(" incomplete_scanline_capture", stderr);
-    std::fputc('\n', stderr);
+    if (interval_warnings & bad_layout) std::fputs(" invalid_map_layout", output);
+    if (interval_warnings & unsure_map) std::fputs(" unconfirmed_live_map", output);
+    if (interval_warnings & mismatch) std::fputs(" partial_tilemap_mismatch", output);
+    if (interval_warnings & clipped_map) std::fputs(" outside_map_bounds", output);
+    if (interval_warnings & incomplete) std::fputs(" incomplete_scanline_capture", output);
+    std::fputc('\n', output);
     interval_warnings = ppu_frames = 0;
 }
 
