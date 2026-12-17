@@ -29,7 +29,6 @@ Enhanced mode widens supported exploration and battles using live game scenery. 
 
 - Some scenes retain original framing, and widescreen margins may have scene-specific rendering artifacts.
 - Save states are tied to this ROM, BIOS and pinned gpSP state format. Use in-game battery saves for portable progress.
-- The redistribution build omits the private intro, menu sound assets and custom LiveArea artwork. Game audio is included through emulation. The complete private package retains the optional media.
 - See `ux0:data/mother3/gpsp-native.log` for startup, performance and audio diagnostics.
 
 The release includes a GPL corresponding-source archive. See the [VitaSDK build instructions](gpsp-native/README.md), [credits and notices](CREDITS.md), and [GPL-2.0 license](COPYING).
