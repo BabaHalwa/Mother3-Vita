@@ -545,7 +545,7 @@ void reset_after_state() {
     gpsp_wide_begin();
 }
 
-CinematicSignal cinematic_signal() {
+CinematicSignal cinematic_signal(bool rendered) {
     const auto memory = live_memory();
     const unsigned mode = ewram[game_mode];
     const bool field = field_tilemaps(memory);
@@ -570,7 +570,7 @@ CinematicSignal cinematic_signal() {
     const bool scripted = !in_battle && !pause && mode == 1;
     const CinematicSignal result{scripted, !in_battle && !pause &&
         (scripted_cue || (scripted && (ewram[game_mode + 1] & 16))),
-        !in_battle && (native_scene || (!pause && camera_snap) ||
+        !in_battle && (native_scene || (!pause && camera_snap) || (!rendered && field && !room_current) ||
             (!pause && field && !room_current && gpsp_wide_scanlines)),
         overworld && mode == 0, ready, startup,
         ready && ((overworld && field_ready && (mode == 0 || mode == 1)) ||
@@ -579,7 +579,12 @@ CinematicSignal cinematic_signal() {
     return result;
 }
 
-void CinematicBorders::update(CinematicSignal signal, std::uint64_t now, bool enhanced, bool animate) {
+void CinematicBorders::update(CinematicSignal signal, std::uint64_t now, bool enhanced, bool animate, bool rendered) {
+    if (rendered) can_reveal_=signal.ready;
+    else {
+        if (signal.startup || signal.immediate) can_reveal_=false;
+        signal.ready=can_reveal_;
+    }
     const unsigned elapsed = !animate && enhanced && !signal.pause && (signal.cue || latched_) ? duration : last_ ? std::min<std::uint64_t>(now - last_, duration) : 0;
     last_ = now;
     if (signal.startup) {

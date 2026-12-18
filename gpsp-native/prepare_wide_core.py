@@ -154,6 +154,43 @@ edit('    order_obj(video_mode);\n    reg[OAM_UPDATED] = 0;', '    order_obj(vid
 edit('    render_scanline_window(screen_offset);', '''    render_scanline_window(screen_offset);
 
   if (gpsp_wide_enabled && vcount < 160) render_wide_margins(vcount, video_mode, dispcnt);''')
+# Preserve scanline hardware state even when native and margin rasterization
+# are skipped. OAM dirty flags remain set until a complete rendered line.
+edit('  if(skip_next_frame)\n    return;\n', '''  const bool profile = gpsp_wide_measure && !skip_next_frame;
+  const unsigned started = profile ? gpsp_wide_clock() : 0;
+  if (!skip_next_frame) {
+''')
+edit('  if (gpsp_wide_enabled && vcount < 160) render_wide_margins(vcount, video_mode, dispcnt);',
+'''  if (profile) gpsp_frontend_native_us += gpsp_wide_clock() - started;
+  if (gpsp_wide_enabled && vcount < 160) render_wide_margins(vcount, video_mode, dispcnt);
+  }
+''')
+edit('extern int gpsp_wide_measure;', 'extern int gpsp_wide_measure;\nextern unsigned gpsp_frontend_native_us;')
+path.write_text(source)
+
+path = root / 'libretro/libretro.c'
+source = path.read_text()
+edit('u32 skip_next_frame                          = 0;', '''u32 skip_next_frame                          = 0;
+static int frontend_skip_request = -1;
+static bool frontend_previously_skipped = false;
+unsigned gpsp_frontend_native_us, gpsp_frontend_audio_us;
+extern int gpsp_wide_measure;
+extern unsigned gpsp_wide_clock(void);
+void gpsp_frontend_skip_frame(int skip) { frontend_skip_request = skip; }''')
+edit('   /* If frameskip settings have changed, update', '''   /* Apply the one-shot standalone request after all internal selectors. */
+   if (frontend_skip_request >= 0)
+      skip_next_frame = frontend_skip_request != 0;
+   frontend_skip_request = -1;
+   if (!skip_next_frame && frontend_previously_skipped)
+      reg[OAM_UPDATED] = 1;
+   frontend_previously_skipped = skip_next_frame != 0;
+   gpsp_frontend_native_us = gpsp_frontend_audio_us = 0;
+
+   /* If frameskip settings have changed, update''')
+edit('   audio_run();\n   video_run();', '''   const unsigned audio_started = gpsp_wide_measure ? gpsp_wide_clock() : 0;
+   audio_run();
+   if (gpsp_wide_measure) gpsp_frontend_audio_us = gpsp_wide_clock() - audio_started;
+   video_run();''')
 path.write_text(source)
 
 # Observe confirmed visibility calls, cinematic commands and the map decoder.

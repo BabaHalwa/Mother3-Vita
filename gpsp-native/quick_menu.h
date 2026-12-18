@@ -23,6 +23,7 @@ struct Settings {
     std::uint8_t shader=0, gba_color=0, shader_intensity=100;
     std::uint8_t touchscreen=1, touch_shortcuts=1;
     std::uint8_t fast_speed=2, fast_audio=1, fast_volume=65;
+    std::uint8_t fast_frameskip=0;
     bool valid() const;
 };
 

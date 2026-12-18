@@ -57,7 +57,7 @@ bool Settings::valid() const {
         menu_style<=1 && motion<=2 && startup_intro<=1 && menu_music<=1 && menu_effects<=1 &&
         music_volume<=100 && effects_volume<=100 && shader<8 && gba_color<=1 && shader_intensity<=100 &&
         touchscreen<=1 && touch_shortcuts<=1 && fast_speed>=2 && fast_speed<=5 &&
-        fast_audio<=1 && fast_volume<=100;
+        fast_audio<=1 && fast_volume<=100 && fast_frameskip<=2;
 }
 
 unsigned ChordInput::update(unsigned raw, bool& toggle) {
@@ -230,7 +230,8 @@ unsigned Menu::rows(Page shown) {
     switch(shown) {
     case Page::home: return 9;
     case Page::save: case Page::load: return 5;
-    case Page::controls: case Page::audio: case Page::system: return 7;
+    case Page::controls: case Page::audio: return 7;
+    case Page::system: return 8;
     case Page::display: return 9;
     case Page::confirm: return 2;
     case Page::mapping: return 12;
@@ -342,6 +343,7 @@ Action Menu::handle_input(unsigned pressed) {
         if (row==4) settings.startup_intro^=1;
         if (row==5 && select) settings=Settings{};
         if (row==6) settings.fast_speed=2+(settings.fast_speed-2+4+direction)%4;
+        if (row==7) settings.fast_frameskip=(settings.fast_frameskip+3+direction)%3;
         break;
     default: return Action::none;
     }
@@ -549,12 +551,16 @@ void Menu::panel_page(Page shown,float x,float alpha,float focus,float focus_lif
         }
         case Page::system: {
             constexpr const char* labels[]{"Restart Game","Exit Game","FPS display","Diagnostics","Startup Intro","Restore defaults",
-                "Fast-forward Speed"};
+                "Fast-forward Speed","Fast-forward Frameskip"};
             label_text=labels[i];
             if (i==2) toggle=settings.fps;
             if (i==3) toggle=settings.diagnostics;
             if (i==4) toggle=settings.startup_intro;
             if (i==6) std::snprintf(value,sizeof value,"%ux",unsigned(settings.fast_speed));
+            if (i==7) {
+                constexpr const char* modes[]{"Automatic","Aggressive","Off"};
+                std::snprintf(value,sizeof value,"%s",modes[settings.fast_frameskip]);
+            }
             break;
         }
         case Page::confirm: case Page::credits: return;
@@ -659,11 +665,11 @@ void Menu::draw_fps(float fps) const {
 
 int Menu::row_step(Page shown) {
     return shown==Page::save || shown==Page::load?72:shown==Page::mapping?32:
-        shown==Page::home || shown==Page::display?43:47;
+        shown==Page::home || shown==Page::display || shown==Page::system?43:47;
 }
 int Menu::row_height(Page shown) {
     return shown==Page::save || shown==Page::load?65:shown==Page::mapping?30:
-        shown==Page::home || shown==Page::display?40:42;
+        shown==Page::home || shown==Page::display || shown==Page::system?40:42;
 }
 Menu::Layout Menu::layout() const {
     const float t=std::min(1.f,page_phase+progress(last,page_start,page_duration));

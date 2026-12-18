@@ -2,11 +2,14 @@
 #include "audio_output.h"
 #include "media.h"
 #include "touch_input.h"
+#include "frameskip.h"
 #ifdef GPSP_WIDESCREEN
 extern "C" {
 void m3_display_init();
 void m3_display_fini();
 bool m3_display_draw(const vita2d_texture*,float,float,float,unsigned,bool,unsigned);
+void gpsp_frontend_skip_frame(int skip);
+extern unsigned gpsp_frontend_native_us,gpsp_frontend_audio_us;
 }
 #endif
 #include "quick_menu.h"
@@ -76,6 +79,9 @@ bool fast_forward=false, speed_changed=false, present_guest_frame=true;
 bool fast_audio_live=false,fast_audio_failed=false;
 front::PresentationClock presentation_clock;
 front::AchievedSpeed achieved_speed;
+front::FastFrameskip fast_frameskip;
+bool render_guest_frame=true;
+std::uint64_t core_rendered=0,core_skipped=0;
 bool previous_menu_open=false;
 unsigned touch_left_gestures=0,touch_right_gestures=0,speed_changes=0;
 std::uint64_t guest_presented=0,skipped_presentations=0;
@@ -83,6 +89,7 @@ void set_fast_forward(bool enabled) {
     if (fast_forward==enabled) return;
     fast_forward=enabled; speed_changed=true; ++speed_changes;
     front::reset_touch();
+    fast_frameskip.reset();
 }
 unsigned previous_pad;
 quick::Action menu_action=quick::Action::none;
@@ -238,7 +245,7 @@ struct Storage {
 } storage;
 
 struct FrameCost {
-    unsigned cpu, wait, upload, draw, present, audio, cache, cache_calls, wake_late, total;
+    unsigned cpu, wait, upload, draw, present, audio, cache, cache_calls, wake_late, total, resample;
 };
 FrameCost cost{}, longest{};
 unsigned previous_wake_late, longest_service_us;
@@ -323,13 +330,19 @@ void present() {
 }
 
 void video(const void* pixels, unsigned w, unsigned h, std::size_t pitch) {
-    if (!pixels || w != width || h != height || pitch < width * 2) return;
-    present_guest_frame=!fast_forward || presentation_clock.due(sceKernelGetProcessTimeWide());
+    if (w != width || h != height || pitch < width * 2) return;
+    present_guest_frame=pixels && (!fast_forward || menu.settings.fast_frameskip!=2 ||
+        presentation_clock.due(sceKernelGetProcessTimeWide()));
     auto* target = texture;
 #ifdef GPSP_WIDESCREEN
     const bool use_canvas = wide_texture != nullptr;
-    const auto signal = m3wide::cinematic_signal();
-    if (use_canvas) cinematic.update(signal, sceKernelGetProcessTimeWide(), display_mode == m3wide::Mode::enhanced, menu.settings.borders);
+    const auto signal = m3wide::cinematic_signal(pixels!=nullptr);
+    if (use_canvas) cinematic.update(signal, sceKernelGetProcessTimeWide(), display_mode == m3wide::Mode::enhanced,
+                                    menu.settings.borders,pixels!=nullptr);
+#endif
+    if (!pixels) { ++core_skipped; ++skipped_presentations; return; }
+    ++core_rendered;
+#ifdef GPSP_WIDESCREEN
 
     const bool showing_edges = use_canvas && cinematic.width() < float(m3wide::margin);
     // The menu can replace the GBA tilemaps before the closing animation ends.
@@ -405,7 +418,14 @@ std::size_t audio_batch(const std::int16_t* samples, std::size_t frames) {
         last_audio_production = now;
         audio_this_frame = true;
     }
+#ifdef GPSP_WIDESCREEN
+    const bool sample=m3wide::gpsp_wide_measure;
+#else
+    const bool sample=false;
+#endif
+    const auto began=sample?sceKernelGetProcessTimeWide():0;
     audio.push(samples, frames);
+    if (sample) cost.resample+=sceKernelGetProcessTimeWide()-began;
     return frames;
 }
 
@@ -518,6 +538,7 @@ int power_event(int, int, int flags, void*) {
 void reset_after_load() {
     set_fast_forward(false);
     front::reset_touch(); menu.cancel_touch();
+    fast_frameskip.reset();
     buttons=0;
     suppress_input=true;
     last_texture=nullptr;
@@ -664,6 +685,11 @@ void play() {
 #endif
     auto& fractional=schedule.fraction;
     std::uint64_t present_start_count=guest_presented,skipped_start_count=skipped_presentations;
+    std::uint64_t rendered_start_count=core_rendered,core_skip_start_count=core_skipped;
+    struct SubsystemCosts {
+        std::uint64_t cpu=0,native=0,wide=0,mix=0,resample=0,draw=0,present=0,wait=0,upload=0;
+        unsigned samples=0,render_samples=0,frames=0;
+    } timings;
     while (!quit) {
         sceKernelCheckCallback();
         SceAppMgrSystemEvent event{};
@@ -674,6 +700,7 @@ void play() {
         if (pause_changed) {
             set_fast_forward(false);
             front::reset_touch(); menu.cancel_touch();
+            fast_frameskip.reset();
             pause_changed = false;
             persist_on_pause_or_exit();
             if (paused) {
@@ -698,6 +725,7 @@ void play() {
             previous_menu_open=menu.open;
             set_fast_forward(false);
             front::reset_touch(); menu.cancel_touch();
+            fast_frameskip.reset();
         }
         if (speed_changed) {
             speed_changed=false;
@@ -715,8 +743,10 @@ void play() {
             schedule.reset(sceKernelGetProcessTimeWide(),fast_forward?menu.settings.fast_speed:1);
             achieved_speed.reset(schedule.deadline,schedule.speed);
             presentation_clock.reset();
+            fast_frameskip.reset();
             log_start=deadline; frames=0;
             present_start_count=guest_presented; skipped_start_count=skipped_presentations;
+            rendered_start_count=core_rendered; core_skip_start_count=core_skipped; timings={};
             last_audio_production=0;
         }
         menu.animate(ui_start);
@@ -753,7 +783,9 @@ void play() {
             batch_start=translated_frames;
             last_audio_production=0;
             schedule.reset(deadline,1);
+            fast_frameskip.reset();
             present_start_count=guest_presented; skipped_start_count=skipped_presentations;
+            rendered_start_count=core_rendered; core_skip_start_count=core_skipped; timings={};
         }
 
 
@@ -761,13 +793,15 @@ void play() {
         m3wide::gpsp_wide_enabled = wide_texture && cinematic.prepare_margins();
         m3wide::gpsp_wide_allow_actors = m3wide::gpsp_wide_enabled;
         m3wide::gpsp_wide_scanlines = m3wide::gpsp_wide_render_us = 0;
-        if (m3wide::gpsp_wide_enabled) {
-            m3wide::gpsp_wide_measure = (wide_frame_clock++ % 60) == 0;
-        }
+        m3wide::gpsp_wide_measure = (wide_frame_clock++ % 30) == 0;
 #endif
         audio_this_frame = false;
         cost = {};
         const auto frame_start = sceKernelGetProcessTimeWide();
+#ifdef GPSP_WIDESCREEN
+        render_guest_frame=fast_frameskip.render(frame_start,fast_forward,menu.settings.fast_frameskip);
+        gpsp_frontend_skip_frame(render_guest_frame?0:1);
+#endif
         retro_run();
         const auto audio_start = sceKernelGetProcessTimeWide();
         if (fast_forward) {
@@ -784,8 +818,22 @@ void play() {
         const auto end = sceKernelGetProcessTimeWide();
         cost.audio = end - audio_start;
         cost.total = end - frame_start;
+        if (fast_forward) fast_frameskip.observe(end,render_guest_frame,cost.total,schedule.speed);
         cost.cpu = (audio_start - frame_start) - cost.wait - cost.upload - cost.draw - cost.present;
 #ifdef GPSP_WIDESCREEN
+        ++timings.frames;
+        timings.draw+=cost.draw; timings.present+=cost.present;
+        timings.wait+=cost.wait; timings.upload+=cost.upload;
+        if (m3wide::gpsp_wide_measure) {
+            const unsigned ppu=gpsp_frontend_native_us+m3wide::gpsp_wide_render_us;
+            timings.cpu+=cost.cpu>ppu+gpsp_frontend_audio_us?cost.cpu-ppu-gpsp_frontend_audio_us:0;
+            timings.native+=gpsp_frontend_native_us;
+            timings.wide+=m3wide::gpsp_wide_render_us;
+            timings.mix+=gpsp_frontend_audio_us>cost.resample?gpsp_frontend_audio_us-cost.resample:0;
+            timings.resample+=cost.resample;
+            ++timings.samples;
+            timings.render_samples+=render_guest_frame;
+        }
         if (const unsigned key=display_key();key!=display_sample_key) {
             display_sample_key=key;
             display_draw_us=display_wait_us=display_samples=0;
@@ -826,6 +874,18 @@ void play() {
                     std::fprintf(output,"fast_audio requested=%s active=%u muted_fallback=%u volume_percent=%u measured_speed=%.3f\n",
                         menu.settings.fast_audio?"accelerated":"muted",unsigned(fast_audio_live),
                         unsigned(fast_audio_failed),unsigned(menu.settings.fast_volume),achieved_speed.ratio);
+                    std::fprintf(output,"frameskip mode=%u display_target=%u requested_speed=%u actual_speed=%.3f rendered_fps=%.3f core_skipped=%llu\n",
+                        unsigned(menu.settings.fast_frameskip),fast_frameskip.display_hz(),schedule.speed,
+                        frames/seconds/59.727501,(core_rendered-rendered_start_count)/seconds,
+                        static_cast<unsigned long long>(core_skipped-core_skip_start_count));
+                    const auto sampled=std::max(1u,timings.samples),rendered_samples=std::max(1u,timings.render_samples);
+                    const auto timed_frames=std::max(1u,timings.frames);
+                    std::fprintf(output,"subsystems samples=%u rendered_samples=%u cpu_device_us=%u native_ppu_us=%u wide_ppu_us=%u audio_mix_us=%u resample_us=%u upload_us=%u shader_draw_us=%u presentation_us=%u gpu_wait_us=%u\n",
+                        timings.samples,timings.render_samples,unsigned(timings.cpu/sampled),
+                        unsigned(timings.native/rendered_samples),unsigned(timings.wide/rendered_samples),
+                        unsigned(timings.mix/sampled),unsigned(timings.resample/sampled),
+                        unsigned(timings.upload/timed_frames),unsigned(timings.draw/timed_frames),
+                        unsigned(timings.present/timed_frames),unsigned(timings.wait/timed_frames));
                     audio.log(output);
 #ifdef GPSP_WIDESCREEN
                     std::fprintf(output,"display shader=%u gba_color=%u intensity=%u samples=%u draw_avg_us=%u gpu_wait_avg_us=%u\n",
@@ -859,6 +919,7 @@ void play() {
                     batch_start = translated_frames;
                     frames = 0;
                     present_start_count=guest_presented; skipped_start_count=skipped_presentations;
+                    rendered_start_count=core_rendered; core_skip_start_count=core_skipped; timings={};
                 }
             }
             if (storage.log[0] || storage.save_pending) storage.submit();
