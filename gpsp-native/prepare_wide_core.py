@@ -39,9 +39,14 @@ void gpsp_wide_begin(void);
 unsigned gpsp_wide_clock(void);
 bool gpsp_wide_center_ui(void);
 void gpsp_wide_text(unsigned bg, int x, unsigned y, unsigned count, unsigned char *pixels);
+bool gpsp_wide_sky(unsigned bg);
+unsigned gpsp_wide_sky_x(int x);
+const unsigned char *gpsp_wide_sky_coordinates(void);
 }
 static int wide_bias;
 static bool wide_pass;
+static bool sky_cached;
+static u16 sky_source[240];
 
 ''' + source[index:]
 
@@ -50,13 +55,26 @@ source = source[:index] + '''template<typename dtype, rendtype rdtype, bool isba
 static inline void rend_pix_8bpp(dtype *, u8, u32, u32, const u16 *);
 
 ''' + source[index:]
-edit('  // Tile mode has 4 and 8 bpp modes.', '''  if (wide_pass) {
+edit('  // Tile mode has 4 and 8 bpp modes.', '''  const bool expand_sky = gpsp_wide_sky(layer);
+  if (wide_pass || expand_sky) {
     u8 indices[22];
-    gpsp_wide_text(layer, wide_bias + (int)start, read_ioreg(REG_VCOUNT), end - start, indices);
+    if (expand_sky && !sky_cached) {
+      // Decode the ORIGINAL visible sky once per scanline, then map its
+      // indices before the usual priority, window and blending kernels.
+      render_scanline_text_fast<u16, INDXCOLOR, true, false>(layer, 0, 240, sky_source, paltbl);
+      sky_cached = true;
+    }
     stype *dest = (stype *)scanline + start;
+    const u8 *coordinates = expand_sky ? gpsp_wide_sky_coordinates() : NULL;
     const u32 backdrop_flags = color_flags(5), layer_flags = color_flags(layer);
-    for (u32 i = 0; i < end - start; ++i)
-      rend_pix_8bpp<stype, rdtype, isbase>(dest + i, indices[i], backdrop_flags, layer_flags, paltbl);
+    for (u32 first = start; first < end; first += 22) {
+      const u32 count = (end - first < 22) ? end - first : 22;
+      if (!expand_sky) gpsp_wide_text(layer, wide_bias + (int)first, read_ioreg(REG_VCOUNT), count, indices);
+      for (u32 i = 0; i < count; ++i) {
+        const u8 index = expand_sky ? sky_source[coordinates[wide_bias + (int)first + i + 22]] & 255 : indices[i];
+        rend_pix_8bpp<stype, rdtype, isbase>(dest + first - start + i, index, backdrop_flags, layer_flags, paltbl);
+      }
+    }
     return;
   }
   // Tile mode has 4 and 8 bpp modes.''')
@@ -149,7 +167,8 @@ static void render_wide_margins(u32 y, u32 mode, u32 dispcnt)
 }
 
 void update_scanline(void)
-{''')
+{
+  sky_cached = false;''')
 edit('    order_obj(video_mode);\n    reg[OAM_UPDATED] = 0;', '    order_obj(video_mode);\n    margin_objects_dirty = true;\n    reg[OAM_UPDATED] = 0;')
 edit('    render_scanline_window(screen_offset);', '''    render_scanline_window(screen_offset);
 

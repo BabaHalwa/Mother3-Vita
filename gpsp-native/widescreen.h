@@ -52,6 +52,12 @@ struct CinematicSignal {
 CinematicSignal cinematic_signal(bool rendered=true);
 void reset_after_state();
 
+// Visible fraction of the expanded margins; zero keeps native sampling.
+void set_sky_reveal(float reveal);
+extern "C" bool gpsp_wide_sky(unsigned bg);
+extern "C" unsigned gpsp_wide_sky_x(int x);
+extern "C" const std::uint8_t* gpsp_wide_sky_coordinates();
+
 class CinematicBorders {
 public:
     void update(CinematicSignal signal, std::uint64_t now, bool enhanced = true, bool animate = true,

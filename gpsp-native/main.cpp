@@ -1007,6 +1007,7 @@ void play() {
 
 #ifdef GPSP_WIDESCREEN
         m3wide::gpsp_wide_enabled = wide_texture && cinematic.prepare_margins();
+        m3wide::set_sky_reveal(wide_texture ? 1.f - cinematic.width() / float(m3wide::margin) : 0.f);
         m3wide::gpsp_wide_allow_actors = m3wide::gpsp_wide_enabled;
         m3wide::gpsp_wide_scanlines = m3wide::gpsp_wide_render_us = 0;
         m3wide::gpsp_wide_measure = (wide_frame_clock++ % 30) == 0;

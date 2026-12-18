@@ -227,6 +227,8 @@ unsigned warnings, interval_warnings, ppu_frames;
 struct ActorCounts { unsigned plain, looping, rejected, admitted; } actors{};
 bool uses_field, centered_ui;
 unsigned validated_fields;
+unsigned sky_reveal;
+std::array<std::uint8_t, wide_width> sky_coordinates{};
 bool scripted_cue, camera_snap, mixed_room_frame;
 unsigned room_epoch, frame_epoch, frame_room;
 unsigned map_id;
@@ -374,9 +376,69 @@ extern "C" void gpsp_wide_begin() {
 
 extern "C" bool gpsp_wide_center_ui() { return centered_ui; }
 
+void set_sky_reveal(float reveal) {
+    if (!(reveal >= 0)) reveal = 0;
+    const unsigned amount = unsigned(std::min(reveal, 1.f) * 256.f + .5f);
+    if (amount == sky_reveal) return;
+    sky_reveal = amount;
+    const int extra = 2 * margin * amount, span = native_width * 256 + extra;
+    for (unsigned i = 0; i < wide_width; ++i) {
+        const int x = int(i) - int(margin);
+        // Nearest pixel centres, symmetrically expanding around X=119.5.
+        const int numerator = (x * 256 + extra / 2 + 128) * int(native_width);
+        sky_coordinates[i] = std::max(0, std::min(int(native_width) - 1, numerator / span));
+    }
+}
+
+extern "C" unsigned gpsp_wide_sky_x(int x) {
+    return sky_coordinates[std::max(0, std::min(int(wide_width) - 1, x + int(margin)))];
+}
+
+extern "C" const std::uint8_t* gpsp_wide_sky_coordinates() { return sky_coordinates.data(); }
+
+extern "C" bool gpsp_wide_sky(unsigned bg) {
+    if (bg != 3 || !sky_reveal || !gpsp_wide_enabled) return false;
+    const auto memory = live_memory();
+    const auto* scroll = ewram + scroll_table + 2 * 0x38;
+    const auto* info = ewram + layer_info + 8;
+    // English v1.3a map 0044: bounded, independently distorted sky. Neither
+    // BG3 identity nor horizontal independence alone authorizes expansion.
+    if (word(ewram + map_number) != 0x44 || ewram[engine_mode] != 3 ||
+        (memory.io[0] & 0x887) != 0x800 || memory.io[7] != 0x0f43 ||
+        !field_tilemaps(memory) || word(info) != 0x084a ||
+        (scroll[0x35] & 7) != 3 || (memory.io[38] & 255)) return false;
+    const auto* cells = ram(memory, pointer(ewram + layer_pointers + 8), 48 * 32 * 2);
+    if (!cells || !ram(memory, pointer(ewram + graphics_pointer), metatile_count * 8) ||
+        word(cells) != 0x09c5 || word(cells + 2 * 22 * 48) != 0x0a00 ||
+        word(cells + 32) != 0x0300) return false;
+    // This source is the native hardware image, independently of terrain.
+    uses_field = true;
+    validated_fields |= 8;
+    return true;
+}
+
 extern "C" void gpsp_wide_text(unsigned bg, int start, unsigned y, unsigned count, std::uint8_t* output) {
     if (bg >= rows.size() || y >= height || count > margin) return;
     const auto memory = live_memory();
+    if (gpsp_wide_sky(bg)) {
+        const auto hw = background(memory, bg);
+        unsigned previous = ~0u, entry = 0, base = 0;
+        for (unsigned i = 0; i < count; ++i) {
+            const unsigned x = (gpsp_wide_sky_x(start + int(i)) + hw.hofs) & 255;
+            const unsigned ty = (y + hw.vofs) & 255;
+            const unsigned tile = (ty / 8) * 32 + x / 8;
+            if (tile != previous) {
+                previous = tile;
+                entry = word(memory.vram + hw.screen + 2 * tile);
+                const unsigned line = (ty & 7) ^ (entry & 0x800 ? 7 : 0);
+                base = (hw.characters + (entry & 1023) * 32 + line * 4) & 0xffff;
+            }
+            const unsigned pixel = (x & 7) ^ (entry & 0x400 ? 7 : 0);
+            const unsigned color = (memory.vram[base + pixel / 2] >> (4 * (pixel & 1))) & 15;
+            output[i] = color ? (entry >> 12) * 16 + color : 0;
+        }
+        return;
+    }
     if (bg < 2 && battle_text_layout(memory) &&
         (battle_engine(memory) || (memory.io[0] & 0xc00) == 0xc00)) {
         std::fill_n(output, count, std::uint8_t{0});
@@ -573,6 +635,7 @@ const char* mode_name(Mode mode) {
 }
 
 void reset_after_state() {
+    set_sky_reveal(0);
     pending={};
     sprite_scope_stack=0;
     scripted_cue=camera_snap=false;
