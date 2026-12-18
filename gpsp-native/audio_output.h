@@ -10,12 +10,15 @@ class AudioOutput {
 public:
     ~AudioOutput() { close(); }
     bool open(unsigned source_rate);
-    void close();
+    void close(bool fade=false);
     void pause() { paused_.store(true, std::memory_order_release); }
     void push(const std::int16_t* samples, std::size_t count);
     void end_frame();
     void set_volume(unsigned volume);
     void log(std::FILE* output);
+    void set_accelerated(double speed);
+    bool accelerated_unstable() const;
+    bool healthy() const { return running_.load(std::memory_order_acquire); }
 
 private:
     unsigned volume_=100;
@@ -35,6 +38,11 @@ private:
     int filtered_depth_ = startup_frames * 256;
     int correction_ = 0;
     int port_ = -1, thread_ = -1;
+    bool accelerated_=false;
+    double accelerated_speed_=1;
+    unsigned accelerated_underruns_=0;
+    std::uint64_t accelerated_dropped_=0;
+    Frame tail_{};
 };
 
 } // namespace gpsp_audio

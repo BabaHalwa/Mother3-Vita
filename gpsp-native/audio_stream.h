@@ -101,8 +101,38 @@ private:
 };
 
 class Resampler {
+    static constexpr unsigned taps = 16, phase_bits = 7, phases = 1 << phase_bits;
+    using Filter = std::array<std::array<std::int16_t,taps>,phases>;
 public:
     void start(unsigned source_rate) {
+        build_filter(source_rate,filter_);
+        source_rate_=source_rate;
+        speed_=1;
+        active_filter_=&filter_;
+        nominal_step_ = (source_rate * unit + output_rate - 1) / output_rate;
+        set_correction(0);
+        phase_ = 0;
+        head_ = 0;
+        seeded_ = false;
+        clipped_ = 0;
+    }
+
+    void prepare_fast() {
+        if (prepared_rate_==source_rate_) return;
+        for (unsigned i=0;i<fast_filters_.size();++i)
+            build_filter(source_rate_*(.5+i*.25),fast_filters_[i]);
+        prepared_rate_=source_rate_;
+    }
+
+    void set_speed(double speed) {
+        speed_=std::clamp(speed,.5,5.0);
+        const auto bank=std::clamp(int(std::ceil((speed_-.5)*4)),0,18);
+        active_filter_=&fast_filters_[bank];
+        set_correction(0);
+    }
+
+private:
+    static void build_filter(double source_rate,Filter& filter) {
         constexpr double pi = 3.14159265358979323846;
         const double cutoff = std::min(0.46, 0.44 * output_rate / source_rate);
         for (unsigned phase = 0; phase < phases; ++phase) {
@@ -116,22 +146,18 @@ public:
             }
             int total = 0;
             for (unsigned i = 0; i < taps; ++i) {
-                filter_[phase][i] = static_cast<std::int16_t>(std::lround(weights[i] * gain / sum));
-                total += filter_[phase][i];
+                filter[phase][i] = static_cast<std::int16_t>(std::lround(weights[i] * gain / sum));
+                total += filter[phase][i];
             }
-            filter_[phase][taps / 2] += static_cast<std::int16_t>(gain - total);
+            filter[phase][taps / 2] += static_cast<std::int16_t>(gain - total);
         }
-        nominal_step_ = (source_rate * unit + output_rate - 1) / output_rate;
-        set_correction(0);
-        phase_ = 0;
-        head_ = 0;
-        seeded_ = false;
-        clipped_ = 0;
     }
 
+public:
     void set_correction(int ppm) {
         ppm = std::clamp(ppm, -correction_limit, correction_limit);
-        step_ = (nominal_step_ * (1000000 + ppm) + 999999) / 1000000;
+        const auto speed_step=static_cast<std::uint64_t>(std::llround(nominal_step_*speed_));
+        step_ = (speed_step * (1000000 + ppm) + 999999) / 1000000;
     }
 
     unsigned clipped() const { return clipped_; }
@@ -144,7 +170,7 @@ public:
             head_ = (head_ - 1) & (taps - 1);
             history_[head_] = frame;
             while (phase_ < unit) {
-                const auto& weights = filter_[phase_ >> (32 - phase_bits)];
+                const auto& weights = (*active_filter_)[phase_ >> (32 - phase_bits)];
                 int left = 0, right = 0;
                 for (unsigned tap = 0; tap < taps; ++tap) {
                     const auto& sample = history_[(head_ + tap) & (taps - 1)];
@@ -166,10 +192,13 @@ private:
         return static_cast<std::int16_t>(limited);
     }
 
-    static constexpr unsigned taps = 16, phase_bits = 7, phases = 1 << phase_bits;
     static constexpr int gain = 1 << 14;
     static constexpr std::uint64_t unit = std::uint64_t{1} << 32;
-    std::array<std::array<std::int16_t, taps>, phases> filter_{};
+    Filter filter_{};
+    std::array<Filter,19> fast_filters_{};
+    const Filter* active_filter_=&filter_;
+    unsigned source_rate_=0,prepared_rate_=0;
+    double speed_=1;
     std::array<Frame, taps> history_{};
     std::uint64_t nominal_step_ = 0, step_ = 0, phase_ = 0;
     unsigned head_ = 0, clipped_ = 0;

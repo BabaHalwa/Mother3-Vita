@@ -73,6 +73,9 @@ quick::ChordInput hotkey;
 bool suppress_input, menu_audio, menu_save_pending;
 bool intro_skip_held;
 bool fast_forward=false, speed_changed=false, present_guest_frame=true;
+bool fast_audio_live=false,fast_audio_failed=false;
+front::PresentationClock presentation_clock;
+front::AchievedSpeed achieved_speed;
 bool previous_menu_open=false;
 unsigned touch_left_gestures=0,touch_right_gestures=0,speed_changes=0;
 std::uint64_t guest_presented=0,skipped_presentations=0;
@@ -321,6 +324,7 @@ void present() {
 
 void video(const void* pixels, unsigned w, unsigned h, std::size_t pitch) {
     if (!pixels || w != width || h != height || pitch < width * 2) return;
+    present_guest_frame=!fast_forward || presentation_clock.due(sceKernelGetProcessTimeWide());
     auto* target = texture;
 #ifdef GPSP_WIDESCREEN
     const bool use_canvas = wide_texture != nullptr;
@@ -394,7 +398,7 @@ void video(const void* pixels, unsigned w, unsigned h, std::size_t pitch) {
 }
 
 std::size_t audio_batch(const std::int16_t* samples, std::size_t frames) {
-    if (fast_forward) return frames;
+    if (fast_forward && !fast_audio_live) return frames;
     if (frames && !audio_this_frame) {
         const auto now = sceKernelGetProcessTimeWide();
         if (last_audio_production) worst_production_gap = std::max(worst_production_gap, now - last_audio_production);
@@ -412,7 +416,8 @@ void audio_sample(std::int16_t left, std::int16_t right) {
 
 void apply_settings() {
     fit_display=menu.settings.fullscreen;
-    audio.set_volume(menu.settings.mute?0:menu.settings.volume);
+    const unsigned volume=menu.settings.mute?0:menu.settings.volume;
+    audio.set_volume(fast_forward?volume*menu.settings.fast_volume/100:volume);
 #ifdef GPSP_WIDESCREEN
     display_mode=menu.settings.enhanced ? m3wide::Mode::enhanced : m3wide::Mode::normal;
 #endif
@@ -696,11 +701,20 @@ void play() {
         }
         if (speed_changed) {
             speed_changed=false;
+            fast_audio_live=fast_audio_failed=false;
+            apply_settings();
             if (!menu_audio && !menu.open && menu.position<=0) {
-                if (fast_forward) audio.close();
-                else audio.open(audio_rate);
+                audio.close(true);
+                if (!fast_forward || menu.settings.fast_audio) {
+                    const bool opened=audio.open(audio_rate);
+                    fast_audio_live=fast_forward && opened;
+                    fast_audio_failed=fast_forward && !opened;
+                    if (fast_audio_live) audio.set_accelerated(menu.settings.fast_speed);
+                }
             }
-            schedule.reset(sceKernelGetProcessTimeWide(),fast_forward?2:1);
+            schedule.reset(sceKernelGetProcessTimeWide(),fast_forward?menu.settings.fast_speed:1);
+            achieved_speed.reset(schedule.deadline,schedule.speed);
+            presentation_clock.reset();
             log_start=deadline; frames=0;
             present_start_count=guest_presented; skipped_start_count=skipped_presentations;
             last_audio_production=0;
@@ -709,7 +723,7 @@ void play() {
         menu.speed_indicator(fast_forward);
         if (menu.open || menu.position>0 || menu_audio) {
             if (!menu_audio) {
-                audio.close();
+                audio.close(true);
                 media::start_menu_audio();
                 menu_audio=true;
                 menu_save_pending=true;
@@ -754,10 +768,19 @@ void play() {
         audio_this_frame = false;
         cost = {};
         const auto frame_start = sceKernelGetProcessTimeWide();
-        present_guest_frame=schedule.present();
         retro_run();
         const auto audio_start = sceKernelGetProcessTimeWide();
-        if (!fast_forward) audio.end_frame();
+        if (fast_forward) {
+            achieved_speed.frame(audio_start,schedule.speed);
+            if (fast_audio_live) {
+                audio.set_accelerated(achieved_speed.ratio);
+                audio.end_frame();
+                if (audio.accelerated_unstable()) {
+                    audio.close(true);
+                    fast_audio_live=false; fast_audio_failed=true;
+                }
+            }
+        } else audio.end_frame();
         const auto end = sceKernelGetProcessTimeWide();
         cost.audio = end - audio_start;
         cost.total = end - frame_start;
@@ -800,6 +823,9 @@ void play() {
                         frames/seconds/59.727501,schedule.speed,
                         static_cast<unsigned long long>(skipped_presentations-skipped_start_count),
                         touch_left_gestures,touch_right_gestures,speed_changes);
+                    std::fprintf(output,"fast_audio requested=%s active=%u muted_fallback=%u volume_percent=%u measured_speed=%.3f\n",
+                        menu.settings.fast_audio?"accelerated":"muted",unsigned(fast_audio_live),
+                        unsigned(fast_audio_failed),unsigned(menu.settings.fast_volume),achieved_speed.ratio);
                     audio.log(output);
 #ifdef GPSP_WIDESCREEN
                     std::fprintf(output,"display shader=%u gba_color=%u intensity=%u samples=%u draw_avg_us=%u gpu_wait_avg_us=%u\n",

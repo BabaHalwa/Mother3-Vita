@@ -56,7 +56,8 @@ bool Settings::valid() const {
         deadzone>=16 && deadzone<=112 && shortcuts<=2 && volume<=100 && mute<=1 && fps<=1 && diagnostics<=1 &&
         menu_style<=1 && motion<=2 && startup_intro<=1 && menu_music<=1 && menu_effects<=1 &&
         music_volume<=100 && effects_volume<=100 && shader<8 && gba_color<=1 && shader_intensity<=100 &&
-        touchscreen<=1 && touch_shortcuts<=1;
+        touchscreen<=1 && touch_shortcuts<=1 && fast_speed>=2 && fast_speed<=5 &&
+        fast_audio<=1 && fast_volume<=100;
 }
 
 unsigned ChordInput::update(unsigned raw, bool& toggle) {
@@ -183,7 +184,8 @@ void Menu::animate(std::uint64_t now) {
     switch_fill.set(enabled,last,same_switch?duration(140000):0);
     const float level=page==Page::display?settings.shader_intensity/100.f:
         page==Page::controls?(settings.deadzone-16)/96.f:
-        (row==2?settings.music_volume:row==4?settings.effects_volume:settings.mute?0:settings.volume)/100.f;
+        (row==2?settings.music_volume:row==4?settings.effects_volume:row==6?settings.fast_volume:
+         settings.mute?0:settings.volume)/100.f;
     slider_fill.set(level,last,same_switch?duration(140000):0);
     switch_page=page;
     switch_row=row;
@@ -227,9 +229,8 @@ void Menu::go(Page next, bool back) {
 unsigned Menu::rows(Page shown) {
     switch(shown) {
     case Page::home: return 9;
-    case Page::save: case Page::load: case Page::audio: return 5;
-    case Page::controls: return 7;
-    case Page::system: return 6;
+    case Page::save: case Page::load: return 5;
+    case Page::controls: case Page::audio: case Page::system: return 7;
     case Page::display: return 9;
     case Page::confirm: return 2;
     case Page::mapping: return 12;
@@ -324,8 +325,10 @@ Action Menu::handle_input(unsigned pressed) {
     case Page::audio: {
         if (row==1) settings.menu_music^=1;
         else if (row==3) settings.menu_effects^=1;
+        else if (row==5) settings.fast_audio^=1;
         else {
-            auto& gain=row==0?settings.volume:row==2?settings.music_volume:settings.effects_volume;
+            auto& gain=row==0?settings.volume:row==2?settings.music_volume:
+                row==6?settings.fast_volume:settings.effects_volume;
             if (row==0 && settings.mute) { settings.mute=0; gain=0; }
             gain=std::clamp(int(gain)+direction*5,0,100);
         }
@@ -338,6 +341,7 @@ Action Menu::handle_input(unsigned pressed) {
         if (row==3) settings.diagnostics^=1;
         if (row==4) settings.startup_intro^=1;
         if (row==5 && select) settings=Settings{};
+        if (row==6) settings.fast_speed=2+(settings.fast_speed-2+4+direction)%4;
         break;
     default: return Action::none;
     }
@@ -530,22 +534,27 @@ void Menu::panel_page(Page shown,float x,float alpha,float focus,float focus_lif
             break;
         }
         case Page::audio: {
-            constexpr const char* labels[]{"Game Volume","Menu Music","Menu Music Volume","Menu Sound Effects","Sound Effects Volume"};
+            constexpr const char* labels[]{"Game Volume","Menu Music","Menu Music Volume","Menu Sound Effects","Sound Effects Volume",
+                "Fast-forward Audio","Fast-forward Volume"};
             label_text=labels[i];
             if (i==1 || i==3) toggle=i==1?settings.menu_music:settings.menu_effects;
+            else if (i==5) std::snprintf(value,sizeof value,"%s",settings.fast_audio?"Accelerated":"Muted");
             else {
-                const unsigned gain=i==2?settings.music_volume:i==4?settings.effects_volume:settings.mute?0:settings.volume;
+                const unsigned gain=i==2?settings.music_volume:i==4?settings.effects_volume:
+                    i==6?settings.fast_volume:settings.mute?0:settings.volume;
                 std::snprintf(value,sizeof value,"%u%%",gain);
                 slider=gain/100.f;
             }
             break;
         }
         case Page::system: {
-            constexpr const char* labels[]{"Restart Game","Exit Game","FPS display","Diagnostics","Startup Intro","Restore defaults"};
+            constexpr const char* labels[]{"Restart Game","Exit Game","FPS display","Diagnostics","Startup Intro","Restore defaults",
+                "Fast-forward Speed"};
             label_text=labels[i];
             if (i==2) toggle=settings.fps;
             if (i==3) toggle=settings.diagnostics;
             if (i==4) toggle=settings.startup_intro;
+            if (i==6) std::snprintf(value,sizeof value,"%ux",unsigned(settings.fast_speed));
             break;
         }
         case Page::confirm: case Page::credits: return;
@@ -677,14 +686,16 @@ void Menu::draw_speed() const {
     for (unsigned i=0;i<2;++i)
         for (unsigned j=0;j<10;++j)
             vita2d_draw_rectangle(x+11+12*i+j,y+9+j*.7f,1,14-j*1.4f,opacity(cream,t));
-    text(compact,x+42,y+24,opacity(cream,t),"2");
+    const char digit[]{char('0'+settings.fast_speed),0};
+    text(compact,x+42,y+24,opacity(cream,t),digit);
     vita_glyph(0,x+66,y+17,opacity(cream,t));
 }
 void Menu::cancel_touch() {
     touch_down=credits_drag=slider_drag=false; touch_row=-1; credits_inertia=0;
 }
 std::uint8_t* Menu::slider_value() {
-    if (page==Page::audio) return row==0?&settings.volume:row==2?&settings.music_volume:row==4?&settings.effects_volume:nullptr;
+    if (page==Page::audio) return row==0?&settings.volume:row==2?&settings.music_volume:
+        row==4?&settings.effects_volume:row==6?&settings.fast_volume:nullptr;
     if (page==Page::controls && row==2) return &settings.deadzone;
     if (page==Page::display && row==8) return &settings.shader_intensity;
     return nullptr;

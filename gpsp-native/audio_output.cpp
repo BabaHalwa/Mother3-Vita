@@ -38,7 +38,10 @@ bool AudioOutput::open(unsigned source_rate) {
     }
 
     ring_.clear();
+    tail_={};
     resampler_.start(source_rate);
+    resampler_.prepare_fast();
+    accelerated_=false;
     source_rate_ = source_rate;
     correction_ = 0;
     filtered_depth_ = startup_frames * 256;
@@ -73,7 +76,7 @@ void AudioOutput::set_volume(unsigned volume) {
         SCE_AUDIO_VOLUME_FLAG_L_CH|SCE_AUDIO_VOLUME_FLAG_R_CH),channels);
 }
 
-void AudioOutput::close() {
+void AudioOutput::close(bool fade) {
     running_.store(false, std::memory_order_release);
     if (thread_ >= 0) {
         sceKernelWaitThreadEnd(thread_, nullptr, nullptr);
@@ -81,6 +84,13 @@ void AudioOutput::close() {
         thread_ = -1;
     }
     if (port_ >= 0) {
+        if (fade && output_result_.load(std::memory_order_relaxed)>=0)
+            device_buffers_.submit([&](Block& block) {
+                block.fill({});
+                for (unsigned i=0;i<64;++i)
+                    for (unsigned channel=0;channel<2;++channel)
+                        block[i][channel]=tail_[channel]*int(63-i)/64;
+            },[&](const Frame* data) { return sceAudioOutOutput(port_,data); });
         const int drain = device_buffers_.drain([&](const Frame* data) {
             return sceAudioOutOutput(port_, data);
         });
@@ -92,6 +102,25 @@ void AudioOutput::close() {
         if (result < 0) std::fprintf(stderr, "audio_release=%08x\n", static_cast<unsigned>(result));
         else port_ = -1;
     }
+}
+
+void AudioOutput::set_accelerated(double speed) {
+    if (!accelerated_) {
+        accelerated_underruns_=underruns_.load(std::memory_order_relaxed);
+        accelerated_dropped_=dropped_;
+    }
+    accelerated_=true;
+    accelerated_speed_=std::clamp(speed,.5,5.0);
+    // Follow RetroArch's speedup approach: measure achieved guest throughput
+    // and adjust the SRC ratio, with bounded queue-depth feedback.
+    // Reference: RetroArch audio_driver_fastforward_ratio_mult().
+    const double error=(int(ring_.depth())-int(startup_frames))/double(startup_frames);
+    resampler_.set_speed(std::clamp(accelerated_speed_*(1+std::clamp(error*.08,-.08,.08)),.5,5.0));
+}
+
+bool AudioOutput::accelerated_unstable() const {
+    return !healthy() || dropped_-accelerated_dropped_>block_frames ||
+        underruns_.load(std::memory_order_relaxed)-accelerated_underruns_>=3;
 }
 
 int AudioOutput::run(unsigned, void* args) {
@@ -146,6 +175,7 @@ void AudioOutput::play() {
                 primed_.store(false, std::memory_order_release);
                 primed = false;
             }
+            tail_=block.back();
         }, [&](const Frame* data) { return sceAudioOutOutput(port_, data); });
         output_result_.store(result, std::memory_order_relaxed);
         if (result < 0) {
@@ -175,6 +205,7 @@ void AudioOutput::end_frame() {
     if (!primed_.load(std::memory_order_acquire)) return;
     queued_min_ = std::min(queued_min_, depth);
     queued_max_ = std::max(queued_max_, depth);
+    if (accelerated_) return;
     // Smooth the once-per-GBA-frame queue measurement. One device block of
     // deadband avoids reacting to the worker's block cadence.
     filtered_depth_ += (static_cast<int>(depth) * 256 - filtered_depth_) / 64;
@@ -203,6 +234,8 @@ void AudioOutput::log(std::FILE* output) {
                  static_cast<unsigned>(output_result_.load(std::memory_order_relaxed)));
     queued_min_ = capacity;
     queued_max_ = 0;
+    if (accelerated_)
+        std::fprintf(output,"fast_audio measured_ratio=%.3f output_hz=%u\n",accelerated_speed_,output_rate);
 }
 
 } // namespace gpsp_audio

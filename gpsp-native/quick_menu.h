@@ -22,6 +22,7 @@ struct Settings {
     std::uint8_t startup_intro=1, menu_music=1, music_volume=42, menu_effects=1, effects_volume=55;
     std::uint8_t shader=0, gba_color=0, shader_intensity=100;
     std::uint8_t touchscreen=1, touch_shortcuts=1;
+    std::uint8_t fast_speed=2, fast_audio=1, fast_volume=65;
     bool valid() const;
 };
 

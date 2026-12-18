@@ -48,6 +48,38 @@ private:
     std::uint64_t started=0,last_tap=0;
     int previous_side=0;
 };
+class ZoneContacts {
+public:
+    void reset() { *this=ZoneContacts{}; blocked=true; }
+    int update(unsigned count,unsigned finger,Point p,std::uint64_t now) {
+        if (blocked) { if (!count) blocked=false; return 0; }
+        if (count>1 || (down && count && finger!=id)) { reset(); return 0; }
+        if (!count) {
+            if (down) {
+                pending=valid && now-start<=400000?zone:0;
+                lifted=now;
+                down=false;
+            }
+            return 0;
+        }
+        const int side=p.x<456?-1:p.x>504?1:0;
+        if (down) {
+            if ((side && side!=zone) || now-start>400000) valid=false;
+            return 0;
+        }
+        if (side && pending==side && now-lifted<=400000) {
+            reset(); return side;
+        }
+        down=true; id=finger; zone=side; start=now; pending=0;
+        valid=side!=0;
+        return 0;
+    }
+private:
+    bool down=false,blocked=false,valid=false;
+    unsigned id=0;
+    int zone=0,pending=0;
+    std::uint64_t start=0,lifted=0;
+};
 struct SpeedClock {
     static constexpr std::uint64_t ticks=280896, hz=16777216;
     std::uint64_t deadline=0, fraction=0;
@@ -60,6 +92,33 @@ struct SpeedClock {
         fraction+=ticks*1000000;
         deadline+=fraction/(hz*speed);
         fraction%=hz*speed;
+    }
+};
+struct PresentationClock {
+    std::uint64_t next=0;
+    void reset() { next=0; }
+    bool due(std::uint64_t now) {
+        if (now<next) return false;
+        if (!next || now-next>=16667) next=now+16667;
+        else next+=16667;
+        return true;
+    }
+};
+struct AchievedSpeed {
+    std::uint64_t start=0;
+    unsigned frames=0;
+    double ratio=1;
+    bool sampled=false;
+    void reset(std::uint64_t now,unsigned requested) { start=now; frames=0; ratio=requested; sampled=false; }
+    bool frame(std::uint64_t now,unsigned requested) {
+        ++frames;
+        if (now-start<100000) return false;
+        const double measured=frames*1000000.0*SpeedClock::ticks/(double(SpeedClock::hz)*(now-start));
+        const auto bounded=std::clamp(measured,.5,double(requested));
+        ratio=sampled?(ratio+bounded)*.5:bounded;
+        sampled=true;
+        start=now; frames=0;
+        return true;
     }
 };
 }

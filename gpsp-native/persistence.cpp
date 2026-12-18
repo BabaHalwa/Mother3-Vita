@@ -117,10 +117,11 @@ bool load_settings(quick::Settings& settings) {
         constexpr auto v111_size=offsetof(quick::Settings,startup_intro);
         constexpr auto v20_size=offsetof(quick::Settings,shader);
         constexpr auto v201_size=offsetof(quick::Settings,touchscreen);
+        constexpr auto v202_size=offsetof(quick::Settings,fast_speed);
         const bool ok=std::fread(&h,sizeof h,1,file)==1 && h.magic==settings_magic &&
             h.version==format_version &&
             (h.size==sizeof candidate || h.size==v110_size || h.size==v111_size ||
-             h.size==v20_size || h.size==v201_size) &&
+             h.size==v20_size || h.size==v201_size || h.size==v202_size) &&
             std::fread(&candidate,h.size,1,file)==1 && std::fgetc(file)==EOF &&
             h.checksum==crc(&candidate,h.size) && candidate.valid();
         std::fclose(file);
