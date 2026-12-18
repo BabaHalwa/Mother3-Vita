@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
+#include "diagnostic_log.h"
 #include "widescreen.h"
 
 #include <algorithm>
@@ -376,8 +377,25 @@ extern "C" void gpsp_wide_begin() {
 
 extern "C" bool gpsp_wide_center_ui() { return centered_ui; }
 
+static bool sunflower_sky_layout() {
+    const auto memory = live_memory();
+    const auto* scroll = ewram + scroll_table + 2 * 0x38;
+    const auto* info = ewram + layer_info + 8;
+    // English v1.3a map 0044: bounded, independently distorted sky. Neither
+    // BG3 identity nor horizontal independence alone authorizes expansion.
+    if (word(ewram + map_number) != 0x44 || ewram[engine_mode] != 3 ||
+        (memory.io[0] & 0x887) != 0x800 || memory.io[7] != 0x0f43 ||
+        !field_tilemaps(memory) || word(info) != 0x084a ||
+        (scroll[0x35] & 7) != 3 || (memory.io[38] & 255)) return false;
+    const auto* cells = ram(memory, pointer(ewram + layer_pointers + 8), 48 * 32 * 2);
+    if (!cells || !ram(memory, pointer(ewram + graphics_pointer), metatile_count * 8) ||
+        word(cells) != 0x09c5 || word(cells + 2 * 22 * 48) != 0x0a00 ||
+        word(cells + 32) != 0x0300) return false;
+    return true;
+}
+
 void set_sky_reveal(float reveal) {
-    if (!(reveal >= 0)) reveal = 0;
+    if (!(reveal >= 0) || !sunflower_sky_layout()) reveal = 0;
     const unsigned amount = unsigned(std::min(reveal, 1.f) * 256.f + .5f);
     if (amount == sky_reveal) return;
     sky_reveal = amount;
@@ -397,21 +415,7 @@ extern "C" unsigned gpsp_wide_sky_x(int x) {
 extern "C" const std::uint8_t* gpsp_wide_sky_coordinates() { return sky_coordinates.data(); }
 
 extern "C" bool gpsp_wide_sky(unsigned bg) {
-    if (bg != 3 || !sky_reveal || !gpsp_wide_enabled) return false;
-    const auto memory = live_memory();
-    const auto* scroll = ewram + scroll_table + 2 * 0x38;
-    const auto* info = ewram + layer_info + 8;
-    // English v1.3a map 0044: bounded, independently distorted sky. Neither
-    // BG3 identity nor horizontal independence alone authorizes expansion.
-    if (word(ewram + map_number) != 0x44 || ewram[engine_mode] != 3 ||
-        (memory.io[0] & 0x887) != 0x800 || memory.io[7] != 0x0f43 ||
-        !field_tilemaps(memory) || word(info) != 0x084a ||
-        (scroll[0x35] & 7) != 3 || (memory.io[38] & 255)) return false;
-    const auto* cells = ram(memory, pointer(ewram + layer_pointers + 8), 48 * 32 * 2);
-    if (!cells || !ram(memory, pointer(ewram + graphics_pointer), metatile_count * 8) ||
-        word(cells) != 0x09c5 || word(cells + 2 * 22 * 48) != 0x0a00 ||
-        word(cells + 32) != 0x0300) return false;
-    // This source is the native hardware image, independently of terrain.
+    if (bg != 3 || !sky_reveal || !gpsp_wide_enabled || !sunflower_sky_layout()) return false;
     uses_field = true;
     validated_fields |= 8;
     return true;
@@ -617,10 +621,15 @@ extern "C" void gpsp_wide_actor(unsigned pc) {
     else ++actors.rejected;
 }
 
-void log_actors(std::FILE* output) {
-    std::fprintf(output, "actor_jit_sites=%u actor_plain=%u actor_loop=%u actor_rejected=%u actor_admitted=%u\n",
+void log_actors(diagnostic::Buffer* output) {
+    output->print( "actor_jit_sites=%u actor_plain=%u actor_loop=%u actor_rejected=%u actor_admitted=%u\n",
                  gpsp_wide_jit_sites, actors.plain, actors.looping, actors.rejected, actors.admitted);
     actors = {};
+}
+
+void log_actors(std::FILE* output) {
+    char text[1024]; diagnostic::Buffer buffer(text,sizeof text);
+    log_actors(&buffer); buffer.finish(); std::fputs(text,output);
 }
 
 const char* status_name(Status status) {
@@ -735,16 +744,35 @@ float CinematicBorders::width() const {
     return margin * t * t * (3.f - 2.f * t);
 }
 
-void log_forced(std::FILE* output, unsigned long long frames, unsigned long long scanline_us, unsigned long long frontend_us) {
-    std::fprintf(output, "wide scene=%s map=%04x frames=%llu ppu_frames=%u ppu_measured_us=%llu compositor_us=%llu",
+RenderDebug render_debug() {
+    const auto memory = live_memory();
+    const bool current = !mixed_room_frame && frame_epoch == room_epoch && frame_room == word(ewram + map_number);
+    const unsigned required = (io_registers[0] >> 8) & 14;
+    const bool valid = gpsp_wide_scanlines == height && current &&
+        (!field_tilemaps(memory) || (validated_fields & required) == required);
+    const char* kind = gpsp_wide_scanlines != height ? "transition" : centered_ui ? "centered-ui" :
+        uses_field ? "field" : battle(memory) ? "battle" : memory.io[0] & 0xe000 ? "windowed-ppu" :
+        memory.io[0] & 7 ? "affine-bitmap" : "ppu-tiled";
+    return {word(ewram + map_number), ewram[game_mode], ewram[engine_mode], gpsp_wide_scanlines == height ? validated_fields : 0,
+            warnings, kind, bool(gpsp_wide_enabled), valid,
+            sky_reveal && gpsp_wide_enabled && sunflower_sky_layout()};
+}
+
+void log_forced(diagnostic::Buffer* output, unsigned long long frames, unsigned long long scanline_us, unsigned long long frontend_us) {
+    output->print( "wide scene=%s map=%04x frames=%llu ppu_frames=%u ppu_measured_us=%llu compositor_us=%llu",
                  scene, map_id, frames, ppu_frames, scanline_us, frontend_us);
-    if (interval_warnings & bad_layout) std::fputs(" invalid_map_layout", output);
-    if (interval_warnings & unsure_map) std::fputs(" unconfirmed_live_map", output);
-    if (interval_warnings & mismatch) std::fputs(" partial_tilemap_mismatch", output);
-    if (interval_warnings & clipped_map) std::fputs(" outside_map_bounds", output);
-    if (interval_warnings & incomplete) std::fputs(" incomplete_scanline_capture", output);
-    std::fputc('\n', output);
+    if (interval_warnings & bad_layout) output->append(" invalid_map_layout");
+    if (interval_warnings & unsure_map) output->append(" unconfirmed_live_map");
+    if (interval_warnings & mismatch) output->append(" partial_tilemap_mismatch");
+    if (interval_warnings & clipped_map) output->append(" outside_map_bounds");
+    if (interval_warnings & incomplete) output->append(" incomplete_scanline_capture");
+    output->append("\n");
     interval_warnings = ppu_frames = 0;
+}
+
+void log_forced(std::FILE* output, unsigned long long frames, unsigned long long scanline_us, unsigned long long frontend_us) {
+    char text[1024]; diagnostic::Buffer buffer(text,sizeof text);
+    log_forced(&buffer, frames, scanline_us, frontend_us); buffer.finish(); std::fputs(text,output);
 }
 
 Frame Presentation::forced(const void* pixels, std::size_t pitch, Memory memory) {

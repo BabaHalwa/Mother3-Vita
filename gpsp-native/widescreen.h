@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only
 #pragma once
+#include "diagnostic_log.h"
 
 #include <array>
 #include <cstddef>
@@ -30,7 +31,9 @@ enum class Mode { normal, enhanced };
 const char* status_name(Status status);
 const char* mode_name(Mode mode);
 void log_forced(std::FILE* output, unsigned long long frames, unsigned long long scanline_us, unsigned long long frontend_us);
+void log_forced(diagnostic::Buffer* output, unsigned long long frames, unsigned long long scanline_us, unsigned long long frontend_us);
 void log_actors(std::FILE* output);
+void log_actors(diagnostic::Buffer* output);
 
 extern "C" int gpsp_wide_enabled;
 extern "C" int gpsp_wide_allow_actors;
@@ -57,6 +60,12 @@ void set_sky_reveal(float reveal);
 extern "C" bool gpsp_wide_sky(unsigned bg);
 extern "C" unsigned gpsp_wide_sky_x(int x);
 extern "C" const std::uint8_t* gpsp_wide_sky_coordinates();
+struct RenderDebug {
+    unsigned map, mode, engine, layers, warnings;
+    const char* scene;
+    bool eligible, margins_valid, sunflower;
+};
+RenderDebug render_debug();
 
 class CinematicBorders {
 public:

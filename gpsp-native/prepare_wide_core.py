@@ -55,26 +55,28 @@ source = source[:index] + '''template<typename dtype, rendtype rdtype, bool isba
 static inline void rend_pix_8bpp(dtype *, u8, u32, u32, const u16 *);
 
 ''' + source[index:]
-edit('  // Tile mode has 4 and 8 bpp modes.', '''  const bool expand_sky = gpsp_wide_sky(layer);
-  if (wide_pass || expand_sky) {
-    u8 indices[22];
-    if (expand_sky && !sky_cached) {
-      // Decode the ORIGINAL visible sky once per scanline, then map its
-      // indices before the usual priority, window and blending kernels.
+edit('  // Tile mode has 4 and 8 bpp modes.', '''  if (gpsp_wide_sky(layer)) {
+    if (!sky_cached) {
       render_scanline_text_fast<u16, INDXCOLOR, true, false>(layer, 0, 240, sky_source, paltbl);
       sky_cached = true;
     }
     stype *dest = (stype *)scanline + start;
-    const u8 *coordinates = expand_sky ? gpsp_wide_sky_coordinates() : NULL;
+    const u8 *coordinates = gpsp_wide_sky_coordinates();
     const u32 backdrop_flags = color_flags(5), layer_flags = color_flags(layer);
-    for (u32 first = start; first < end; first += 22) {
-      const u32 count = (end - first < 22) ? end - first : 22;
-      if (!expand_sky) gpsp_wide_text(layer, wide_bias + (int)first, read_ioreg(REG_VCOUNT), count, indices);
-      for (u32 i = 0; i < count; ++i) {
-        const u8 index = expand_sky ? sky_source[coordinates[wide_bias + (int)first + i + 22]] & 255 : indices[i];
-        rend_pix_8bpp<stype, rdtype, isbase>(dest + first - start + i, index, backdrop_flags, layer_flags, paltbl);
-      }
+    for (u32 i = 0; i < end - start; ++i) {
+      const u8 index = sky_source[coordinates[wide_bias + (int)start + i + 22]] & 255;
+      rend_pix_8bpp<stype, rdtype, isbase>(dest + i, index, backdrop_flags, layer_flags, paltbl);
     }
+    return;
+  }
+  // Keep the predecessor's common margin/native dispatch unchanged.
+  if (wide_pass) {
+    u8 indices[22];
+    gpsp_wide_text(layer, wide_bias + (int)start, read_ioreg(REG_VCOUNT), end - start, indices);
+    stype *dest = (stype *)scanline + start;
+    const u32 backdrop_flags = color_flags(5), layer_flags = color_flags(layer);
+    for (u32 i = 0; i < end - start; ++i)
+      rend_pix_8bpp<stype, rdtype, isbase>(dest + i, indices[i], backdrop_flags, layer_flags, paltbl);
     return;
   }
   // Tile mode has 4 and 8 bpp modes.''')

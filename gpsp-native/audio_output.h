@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only
 #pragma once
+#include "diagnostic_log.h"
 #include <cstdio>
 
 #include "audio_stream.h"
@@ -16,6 +17,7 @@ public:
     void end_frame();
     void set_volume(unsigned volume);
     void log(std::FILE* output);
+    void log(diagnostic::Buffer* output);
     void set_accelerated(double speed);
     bool accelerated_unstable() const;
     bool healthy() const { return running_.load(std::memory_order_acquire); }

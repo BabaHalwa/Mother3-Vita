@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
+#include "diagnostic_log.h"
 #include "audio_output.h"
 
 #include <cstdio>
@@ -220,9 +221,9 @@ void AudioOutput::end_frame() {
     }
 }
 
-void AudioOutput::log(std::FILE* output) {
+void AudioOutput::log(diagnostic::Buffer* output) {
     const auto depth = ring_.depth();
-    std::fprintf(output, "audio queued=%u queue_min=%u queue_max=%u primed=%u correction_ppm=%d "
+    output->print( "audio queued=%u queue_min=%u queue_max=%u primed=%u correction_ppm=%d "
                  "source_hz=%u input_frames=%llu resampled_frames=%llu clipped_samples=%llu "
                  "output_frames=%u underruns=%u grace_recovered=%u dropped_frames=%llu output_rc=%08x\n", depth,
                  queued_min_ == capacity ? depth : queued_min_, queued_max_ == 0 ? depth : queued_max_,
@@ -235,7 +236,12 @@ void AudioOutput::log(std::FILE* output) {
     queued_min_ = capacity;
     queued_max_ = 0;
     if (accelerated_)
-        std::fprintf(output,"fast_audio measured_ratio=%.3f output_hz=%u\n",accelerated_speed_,output_rate);
+        output->print("fast_audio measured_ratio=%.3f output_hz=%u\n",accelerated_speed_,output_rate);
+}
+
+void AudioOutput::log(std::FILE* output) {
+    char text[1024]; diagnostic::Buffer buffer(text,sizeof text);
+    log(&buffer); buffer.finish(); std::fputs(text,output);
 }
 
 } // namespace gpsp_audio

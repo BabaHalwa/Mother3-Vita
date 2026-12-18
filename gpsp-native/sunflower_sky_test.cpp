@@ -10,6 +10,7 @@ std::uint8_t ewram[0x40000]{}, iwram[0x10000]{}, vram[0x18000]{};
 std::uint16_t palette_ram_converted[512]{}, io_registers[128]{}, oam_ram[512]{};
 std::uint32_t reg[64]{};
 void gpsp_wide_text(unsigned,int,unsigned,unsigned,std::uint8_t*);
+void gpsp_wide_actor(unsigned);
 }
 static void put(unsigned p,unsigned v){ewram[p]=v;ewram[p+1]=v>>8;}
 static unsigned original(unsigned x,unsigned y){
@@ -64,5 +65,10 @@ int main(){
     reset_after_state();assert(!gpsp_wide_sky(3));
     set_sky_reveal(1);assert(gpsp_wide_sky(3));
     set_sky_reveal(0);assert(!gpsp_wide_sky(3));
+    set_sky_reveal(1);put(0xc3ac,0x45);set_sky_reveal(1);
+    put(0xc3ac,0x44);assert(!gpsp_wide_sky(3)); // Inactive scene clears expansion state.
+    ewram[0x5c00]=1;gpsp_wide_actor(0x0801e8fc);
+    render_debug();render_debug(); // Diagnostics must not consume cinematic cues.
+    assert(cinematic_signal().cue);
     puts("Sunflower gate, animated mapping, negative X, 9-bit scroll wrap, flips, palette, transparency and state reset passed");
 }

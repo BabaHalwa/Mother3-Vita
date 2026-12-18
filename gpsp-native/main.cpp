@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
+#include "diagnostic_log.h"
 #include "audio_output.h"
 #include "media.h"
 #include "touch_input.h"
@@ -188,10 +189,10 @@ void flush_save(const std::uint8_t* snapshot) {
 // releases it only after writing the immutable save snapshot and log batch.
 struct Storage {
     std::array<std::uint8_t, save_size> snapshot;
-    std::array<char, 4096> log{};
+    std::array<char, 16384> log{};
     std::atomic<bool> busy{false}, stopping{false};
     bool save_pending = false;
-    std::atomic<unsigned> save_us{0}, log_us{0};
+    std::atomic<unsigned> save_us{0}, log_us{0}, log_batches{0}, log_errors{0};
     std::atomic<bool> automatic_enabled{true};
     persistence::Job job;
     bool job_ready=false;
@@ -216,9 +217,10 @@ struct Storage {
             if (self.log[0]) {
                 const auto start = sceKernelGetProcessTimeWide();
                 if (auto* file = std::fopen(log_path, "a")) {
-                    std::fputs(self.log.data(), file);
-                    std::fclose(file);
-                }
+                    const bool written=std::fputs(self.log.data(), file)>=0;
+                    const bool closed=std::fclose(file)==0;
+                    (written && closed ? self.log_batches : self.log_errors).fetch_add(1,std::memory_order_relaxed);
+                } else self.log_errors.fetch_add(1,std::memory_order_relaxed);
                 self.log_us.store(sceKernelGetProcessTimeWide() - start, std::memory_order_relaxed);
             }
             if (self.job_ready) {
@@ -271,6 +273,7 @@ struct Storage {
         if (signal >= 0) sceKernelDeleteSema(signal);
     }
 } storage;
+diagnostic::Events diagnostic_events;
 
 struct FrameCost {
     unsigned cpu, wait, upload, draw, present, audio, cache, cache_calls, wake_late, total, resample;
@@ -380,6 +383,23 @@ void video(const void* pixels, unsigned w, unsigned h, std::size_t pitch) {
     const auto signal = m3wide::cinematic_signal(pixels!=nullptr);
     if (use_canvas) cinematic.update(signal, sceKernelGetProcessTimeWide(), display_mode == m3wide::Mode::enhanced,
                                     menu.settings.borders,pixels!=nullptr);
+#endif
+#ifdef GPSP_WIDESCREEN
+    if(menu.settings.diagnostics){
+        const auto state=m3wide::render_debug();
+        const unsigned flags=unsigned(state.eligible)|(unsigned(state.margins_valid)<<1)|
+            (unsigned(state.sunflower)<<2)|(unsigned(signal.ready)<<3)|(unsigned(signal.cue)<<4)|
+            (unsigned(signal.pause)<<5)|(unsigned(signal.battle)<<6)|(unsigned(signal.immediate)<<7);
+        const unsigned border=unsigned(cinematic.width()*4+.5f);
+        static unsigned previous_flags=~0u,previous_border=~0u,previous_map=~0u,previous_mode=~0u;
+        if(flags!=previous_flags || border!=previous_border || state.map!=previous_map || state.mode!=previous_mode){
+            diagnostic_events.add("wide_change frame=%u map=%04x mode=%u engine=%u eligible=%u border_px=%.2f scene=%s margins_valid=%u scanlines=%u layers=%x warnings=%x sunflower=%u ready=%u cue=%u pause=%u battle=%u immediate=%u\n",
+                wide_frame_clock,state.map,state.mode,state.engine,unsigned(state.eligible),cinematic.width(),state.scene,
+                unsigned(state.margins_valid),m3wide::gpsp_wide_scanlines,state.layers,state.warnings,unsigned(state.sunflower),
+                unsigned(signal.ready),unsigned(signal.cue),unsigned(signal.pause),unsigned(signal.battle),unsigned(signal.immediate));
+            previous_flags=flags;previous_border=border;previous_map=state.map;previous_mode=state.mode;
+        }
+    }
 #endif
     if (!pixels) { ++core_skipped; ++skipped_presentations; return; }
     ++core_rendered;
@@ -866,6 +886,7 @@ void startup_resume() {
 void play() {
     front::start_touch();
     storage.start();
+    diagnostic_events.add("build=widescreen-isolation-2286bb5 bounded_diagnostics=1 storage_thread=%08x\n",unsigned(storage.thread));
     storage.job.state.resize(retro_serialize_size());
     bool slots_scanned=false;
     if (!menu.init()) vita::startup_checkpoint("quick menu font unavailable");
@@ -879,6 +900,7 @@ void play() {
     schedule.reset(sceKernelGetProcessTimeWide(),1);
     auto& deadline=schedule.deadline;
     auto log_start = deadline;
+    std::uint64_t next_diagnostic_events=0;
     auto save_time = deadline;
     auto batch_start = translated_frames;
     unsigned frames = 0;
@@ -959,6 +981,7 @@ void play() {
             rendered_start_count=core_rendered; core_skip_start_count=core_skipped; timings={};
             last_audio_production=0;
         }
+        diagnostic_events.context(menu.settings.diagnostics,menu.open || menu.position>0 || menu_audio);
         menu.animate(ui_start);
         menu.speed_indicator(fast_forward);
         if (menu.open || menu.position>0 || menu_audio) {
@@ -979,7 +1002,9 @@ void play() {
             present();
             const auto spent=sceKernelGetProcessTimeWide()-ui_start;
             if (ui_start>=next_pool_log && storage.thread>=0 && !storage.busy.load(std::memory_order_acquire) && !storage.job_ready) {
-                draw_pool.log(storage.log.data(),storage.log.size());
+                diagnostic::Buffer output(storage.log.data(),storage.log.size());
+                diagnostic_events.flush(output);
+                char pool[256];draw_pool.log(pool,sizeof pool);output.append(pool);output.finish();
                 storage.save_pending=false;
                 storage.submit();
                 next_pool_log=ui_start+2000000;
@@ -992,6 +1017,7 @@ void play() {
             media::stop_menu_audio();
             audio.open(audio_rate);
             menu_audio=false;
+            diagnostic_events.context(menu.settings.diagnostics,false);
             suppress_input=true;
             buttons=0;
             deadline=log_start=sceKernelGetProcessTimeWide();
@@ -1080,26 +1106,29 @@ void play() {
             if (now - log_start >= 2000000) {
                 current_fps=frames*1000000.0/(now-log_start);
                 if (!menu.settings.diagnostics) { frames=0; log_start=now; batch_start=translated_frames; longest={}; }
-                else if (auto* output = fmemopen(storage.log.data(), storage.log.size(), "w")) {
-                    std::fprintf(output, "fps=%.3f arm_dynarec=%s translated_frames=%llu\n",
+                else {
+                    diagnostic::Buffer buffer(storage.log.data(),storage.log.size());
+                    auto* output=&buffer;
+                    diagnostic_events.flush(buffer);
+                    output->print( "fps=%.3f arm_dynarec=%s translated_frames=%llu\n",
                         frames * 1000000.0 / (now - log_start), translated_frames > batch_start ? "active" : "inactive",
                         static_cast<unsigned long long>(translated_frames - batch_start));
                     const double seconds=(now-log_start)/1000000.0;
-                    std::fprintf(output,"guest_fps=%.3f presented_fps=%.3f actual_speed=%.3f target_speed=%u skipped_presentations=%llu touch_left=%u touch_right=%u speed_transitions=%u\n",
+                    output->print("guest_fps=%.3f presented_fps=%.3f actual_speed=%.3f target_speed=%u skipped_presentations=%llu touch_left=%u touch_right=%u speed_transitions=%u\n",
                         frames/seconds,(guest_presented-present_start_count)/seconds,
                         frames/seconds/59.727501,schedule.speed,
                         static_cast<unsigned long long>(skipped_presentations-skipped_start_count),
                         touch_left_gestures,touch_right_gestures,speed_changes);
-                    std::fprintf(output,"fast_audio requested=%s active=%u muted_fallback=%u volume_percent=%u measured_speed=%.3f\n",
+                    output->print("fast_audio requested=%s active=%u muted_fallback=%u volume_percent=%u measured_speed=%.3f\n",
                         menu.settings.fast_audio?"accelerated":"muted",unsigned(fast_audio_live),
                         unsigned(fast_audio_failed),unsigned(menu.settings.fast_volume),achieved_speed.ratio);
-                    std::fprintf(output,"frameskip mode=%u display_target=%u requested_speed=%u actual_speed=%.3f rendered_fps=%.3f core_skipped=%llu\n",
+                    output->print("frameskip mode=%u display_target=%u requested_speed=%u actual_speed=%.3f rendered_fps=%.3f core_skipped=%llu\n",
                         unsigned(menu.settings.fast_frameskip),fast_frameskip.display_hz(),schedule.speed,
                         frames/seconds/59.727501,(core_rendered-rendered_start_count)/seconds,
                         static_cast<unsigned long long>(core_skipped-core_skip_start_count));
                     const auto sampled=std::max(1u,timings.samples),rendered_samples=std::max(1u,timings.render_samples);
                     const auto timed_frames=std::max(1u,timings.frames);
-                    std::fprintf(output,"subsystems samples=%u rendered_samples=%u cpu_device_us=%u native_ppu_us=%u wide_ppu_us=%u audio_mix_us=%u resample_us=%u upload_us=%u shader_draw_us=%u presentation_us=%u gpu_wait_us=%u\n",
+                    output->print("subsystems samples=%u rendered_samples=%u cpu_device_us=%u native_ppu_us=%u wide_ppu_us=%u audio_mix_us=%u resample_us=%u upload_us=%u shader_draw_us=%u presentation_us=%u gpu_wait_us=%u\n",
                         timings.samples,timings.render_samples,unsigned(timings.cpu/sampled),
                         unsigned(timings.native/rendered_samples),unsigned(timings.wide/rendered_samples),
                         unsigned(timings.mix/sampled),unsigned(timings.resample/sampled),
@@ -1107,32 +1136,36 @@ void play() {
                         unsigned(timings.present/timed_frames),unsigned(timings.wait/timed_frames));
                     audio.log(output);
 #ifdef GPSP_WIDESCREEN
-                    std::fprintf(output,"display shader=%u gba_color=%u intensity=%u samples=%u draw_avg_us=%u gpu_wait_avg_us=%u\n",
+                    output->print("display shader=%u gba_color=%u intensity=%u samples=%u draw_avg_us=%u gpu_wait_avg_us=%u\n",
                                  unsigned(menu.settings.shader),unsigned(menu.settings.gba_color),
                                  unsigned(menu.settings.shader_intensity),display_samples,
                                  unsigned(display_draw_us/std::max(1u,display_samples)),
                                  unsigned(display_wait_us/std::max(1u,display_samples)));
                     display_draw_us=display_wait_us=display_samples=0;
 #endif
-                    std::fprintf(output, "pacing audio_max_gap_us=%llu late_frames=%llu rebases=%llu\n",
+                    output->print( "pacing audio_max_gap_us=%llu late_frames=%llu rebases=%llu\n",
                                  static_cast<unsigned long long>(worst_production_gap),
                                  static_cast<unsigned long long>(late_frames), static_cast<unsigned long long>(pacing_rebases));
                     worst_production_gap = late_frames = pacing_rebases = 0;
 #ifdef GPSP_WIDESCREEN
-                    std::fprintf(output, "display_mode=%s ", m3wide::mode_name(display_mode));
-                    std::fprintf(output, "border_px=%.1f measured_ppu_frames=%u ", cinematic.width(), measured_frames);
+                    output->print( "display_mode=%s ", m3wide::mode_name(display_mode));
+                    output->print( "border_px=%.1f measured_ppu_frames=%u ", cinematic.width(), measured_frames);
+                    const auto debug=m3wide::render_debug();
+                    output->print("wide_state eligible=%u border_px=%.2f scene=%s map=%04x margins_valid=%u layers=%x sunflower=%u\n",
+                        unsigned(debug.eligible),cinematic.width(),debug.scene,debug.map,unsigned(debug.margins_valid),debug.layers,unsigned(debug.sunflower));
                     m3wide::log_forced(output, extended_frames, extra_ppu_us, widescreen_us);
                     extended_frames = extra_ppu_us = widescreen_us = measured_frames = 0;
                     m3wide::log_actors(output);
 #endif
-                    std::fprintf(output, "slowest_frame_us=%u cpu=%u gpu_wait=%u upload=%u draw=%u present=%u audio_end=%u vm_sync=%u vm_sync_calls=%u wake_late=%u\n",
+                    output->print( "slowest_frame_us=%u cpu=%u gpu_wait=%u upload=%u draw=%u present=%u audio_end=%u vm_sync=%u vm_sync_calls=%u wake_late=%u\n",
                                  longest.total, longest.cpu, longest.wait, longest.upload, longest.draw,
                                  longest.present, longest.audio, longest.cache, longest.cache_calls, longest.wake_late);
-                    std::fprintf(output, "storage last_save_us=%u last_log_us=%u main_service_max_us=%u\n",
+                    output->print( "storage last_save_us=%u last_log_us=%u main_service_max_us=%u\n",
                                  storage.save_us.load(std::memory_order_relaxed),
                                  storage.log_us.load(std::memory_order_relaxed), longest_service_us);
-                    char pool_info[256]; draw_pool.log(pool_info,sizeof pool_info); std::fputs(pool_info,output);
-                    std::fclose(output);
+                    output->print("diagnostic_worker batches=%u errors=%u\n",storage.log_batches.load(std::memory_order_relaxed),storage.log_errors.load(std::memory_order_relaxed));
+                    char pool_info[256]; draw_pool.log(pool_info,sizeof pool_info); output->append(pool_info);
+                    output->finish();
                     longest_service_us = 0;
                     longest = {};
                     log_start = now;
@@ -1141,6 +1174,11 @@ void play() {
                     present_start_count=guest_presented; skipped_start_count=skipped_presentations;
                     rendered_start_count=core_rendered; core_skip_start_count=core_skipped; timings={};
                 }
+            }
+            if (!storage.log[0] && diagnostic_events.pending() && now>=next_diagnostic_events) {
+                next_diagnostic_events=now+250000;
+                diagnostic::Buffer output(storage.log.data(),storage.log.size());
+                diagnostic_events.flush(output);output.finish();
             }
             if (storage.log[0] || storage.save_pending) storage.submit();
         }
