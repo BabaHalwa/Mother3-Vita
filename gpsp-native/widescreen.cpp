@@ -26,6 +26,7 @@ constexpr unsigned camera = 0x1004, layer_info = 0x5c1c, layer_pointers = 0x5c5c
 constexpr unsigned graphics_pointer = 0x9c88, map_number = 0xc3ac, scroll_table = 0xb4b0;
 constexpr unsigned game_mode = 0x5c00, bg_dirty = 0x18cb8;
 constexpr unsigned engine_mode = 0x4848, menu_route = 0x4100, overworld_exit = 0x51e4;
+constexpr unsigned map_scroll_flags = 0x5c11;
 constexpr std::uint32_t ram_base = 0x02000000, ram_size = 0x40000;
 constexpr unsigned metatile_count = 768;
 
@@ -51,6 +52,8 @@ struct Layer {
     int columns = 0, rows = 0;
     bool loop_x = false, loop_y = false;
     int world_x = 0, world_y = 0;
+    int repeat_x = 0, repeat_y = 0;
+    bool independent_x = false, independent_y = false;
     int hofs = 0, vofs = 0;
     unsigned screen = 0, characters = 0, order = 0, mask = 0;
 };
@@ -58,6 +61,10 @@ struct Layer {
 // A map cell identifies a 16x16 metatile and palette. Its four 8x8
 // entries select a character within the metatile's bank and encode flips.
 int text_entry(const Layer& layer, const std::uint8_t* definitions, int x, int y) {
+    // Independently scrolled axes reuse the streamer's preloaded 32-tile
+    // pattern, rather than advancing through unstreamed decompressed cells.
+    if (layer.independent_x) x = layer.repeat_x + wrap(x - layer.repeat_x, 256);
+    if (layer.independent_y) y = layer.repeat_y + wrap(y - layer.repeat_y, 256);
     if (layer.loop_x && (x < 0 || x >= 16 * layer.columns)) x = wrap(x, 16 * layer.columns);
     if (layer.loop_y && (y < 0 || y >= 16 * layer.rows)) y = wrap(y, 16 * layer.rows);
     if (x < 0 || y < 0 || x >= 16 * layer.columns || y >= 16 * layer.rows) return -1;
@@ -213,12 +220,13 @@ struct FieldRow {
     unsigned map = 0, address = 0, graphics = 0, control = 0;
     unsigned seen_y = 160;
     int stream_left = 0, stream_top = 0;
-    unsigned origin = 0, epoch = 0;
+    unsigned origin = 0, fine = 0, flags = 0, epoch = 0;
 };
 std::array<FieldRow, 4> rows;
 unsigned warnings, interval_warnings, ppu_frames;
 struct ActorCounts { unsigned plain, looping, rejected, admitted; } actors{};
 bool uses_field, centered_ui;
+unsigned validated_fields;
 bool scripted_cue, camera_snap, mixed_room_frame;
 unsigned room_epoch, frame_epoch, frame_room;
 unsigned map_id;
@@ -246,23 +254,43 @@ FieldRow field_row(Memory memory, unsigned bg, unsigned y) {
         warnings |= bad_layout;
         return row;
     }
-    layer.loop_x = (info[0] >> 6) == 3 || (scroll[0x35] & 16);
-    layer.loop_y = (info[1] & 3) == 3 || (scroll[0x35] & 16);
+    // The native streamer also honours the map-wide wrap flags. Chapter 6's
+    // field uses horizontal wrap even though none of its layer modes is 3.
+    layer.loop_x = (memory.ewram[map_scroll_flags] & 32) || (info[0] >> 6) == 3 || (scroll[0x35] & 16);
+    layer.loop_y = (memory.ewram[map_scroll_flags] & 16) || (info[1] & 3) == 3 || (scroll[0x35] & 16);
+    layer.independent_x = scroll[0x35] & 2;
+    layer.independent_y = scroll[0x35] & 4;
+    layer.repeat_x = 16 * static_cast<std::int16_t>(word(scroll));
+    layer.repeat_y = 16 * static_cast<std::int16_t>(word(scroll + 2));
     const auto origin = [&](unsigned axis) {
         return 16 * static_cast<std::int16_t>(word(scroll + 2 * axis)) + (word(scroll + 8 + 2 * axis) & 15);
     };
-    layer.world_x = align_scroll(origin(0), layer.hofs);
-    layer.world_y = align_scroll(origin(1), layer.vofs);
+    layer.world_x = layer.independent_x ? layer.repeat_x + layer.hofs : align_scroll(origin(0), layer.hofs);
+    layer.world_y = layer.independent_y ? layer.repeat_y + layer.vofs : align_scroll(origin(1), layer.vofs);
 
-    // Confirm this is the live map, not EWRAM left over from a different
-    // scene. Partial disagreement is logged while matched layers still draw.
+    // Validate every tile intersecting the native viewport, including partial
+    // edge tiles. Sparse samples missed corruption in cloud/foreground rows.
     const auto evidence = [&](const Layer& candidate) {
         unsigned exact = 0, nonempty = 0;
-        for (unsigned sample_y : {y, (y + 80) % 160}) {
-            for (unsigned x = 12; x < native_width; x += 40) {
+        for (unsigned sample_y = 0; sample_y < height;
+             sample_y += 8 - (unsigned(candidate.world_y + sample_y) & 7)) {
+            for (unsigned x = 0; x < native_width;
+                 x += 8 - (unsigned(candidate.world_x + x) & 7)) {
                 const int expected = text_entry(candidate, definitions, candidate.world_x + int(x),
                                                 candidate.world_y + int(sample_y));
                 const unsigned actual = ring_entry(candidate, memory.vram, x, sample_y);
+                // A partially visible edge tile can be patched live by the
+                // game's scenery compositor. Preserve that existing seam
+                // override only with the same stream-coordinate proof used
+                // for margin sampling; interior disagreements still reject.
+                const int tile_left = int(x) - int((x + candidate.hofs) & 7);
+                const int wx = candidate.world_x + int(x), wy = candidate.world_y + int(sample_y);
+                const bool edge = tile_left < 0 || tile_left + 8 > int(native_width);
+                const bool tagged = wx >= candidate.repeat_x && wx < candidate.repeat_x + 256 &&
+                    wy >= candidate.repeat_y && wy < candidate.repeat_y + 176 &&
+                    wx - candidate.repeat_x == int((x + candidate.hofs) & 255) &&
+                    wy - candidate.repeat_y == int((sample_y + candidate.vofs) & 255);
+                if (edge && tagged && expected >= 0 && unsigned(expected) != actual) continue;
                 if (expected <= 0 && actual == 0) continue;
                 ++nonempty;
                 exact += expected > 0 && unsigned(expected) == actual;
@@ -273,8 +301,8 @@ FieldRow field_row(Memory memory, unsigned bg, unsigned y) {
     auto score = evidence(layer);
     if (score[0] != score[1] || !score[0]) {
         auto by_camera = layer;
-        by_camera.world_x = align_scroll(static_cast<std::int16_t>(word(memory.ewram + camera)), layer.hofs);
-        by_camera.world_y = align_scroll(static_cast<std::int16_t>(word(memory.ewram + camera + 2)), layer.vofs);
+        if (!layer.independent_x) by_camera.world_x = align_scroll(static_cast<std::int16_t>(word(memory.ewram + camera)), layer.hofs);
+        if (!layer.independent_y) by_camera.world_y = align_scroll(static_cast<std::int16_t>(word(memory.ewram + camera + 2)), layer.vofs);
         // Repeated cliff or floor tiles can score well at an unrelated
         // camera origin. The layer streamer owns the coarse world position.
         const int dx = by_camera.world_x - layer.world_x, dy = by_camera.world_y - layer.world_y;
@@ -291,12 +319,13 @@ FieldRow field_row(Memory memory, unsigned bg, unsigned y) {
         !word(memory.ewram + bg_dirty + 2 * bg) &&
         word(memory.ewram + map_number) == frame_room &&
         ((control >> 8) & 31) == 12 + bg && (scroll[0x35] & 1);
-    if (!empty_field && (!score[0] || score[0] * 2 < score[1])) {
-        if (score[1]) warnings |= unsure_map;
+    if (!empty_field && (!score[0] || score[0] != score[1])) {
+        if (score[1]) warnings |= unsure_map | mismatch;
         return row;
     }
     if (score[0] != score[1]) warnings |= mismatch;
     uses_field = true;
+    validated_fields |= 1u << bg;
     row.layer = layer;
     row.definitions = definitions;
     row.stream_left = 16 * static_cast<std::int16_t>(word(scroll));
@@ -334,6 +363,7 @@ bool dedicated_ui(Memory memory) {
 extern "C" void gpsp_wide_begin() {
     warnings = 0;
     uses_field = false;
+    validated_fields = 0;
     const auto memory = live_memory();
     centered_ui = dedicated_ui(memory);
     frame_epoch = room_epoch;
@@ -359,19 +389,25 @@ extern "C" void gpsp_wide_text(unsigned bg, int start, unsigned y, unsigned coun
         mixed_room_frame |= id != frame_room || room_epoch != frame_epoch;
         const auto* scroll = memory.ewram + scroll_table + 0x38 * (bg ? bg - 1 : 0);
         const unsigned origin = pointer(scroll);
+        const unsigned fine = pointer(scroll + 8);
+        const unsigned flags = bg ? word(memory.ewram + layer_info + 4 * (bg - 1)) |
+            (unsigned(scroll[0x35]) << 16) | (unsigned(memory.ewram[map_scroll_flags]) << 24) : 0;
         const unsigned address = bg ? pointer(memory.ewram + layer_pointers + (bg - 1) * 4) : 0;
         const unsigned graphics = pointer(memory.ewram + graphics_pointer);
         const unsigned layout = control | ((memory.io[0] & 7u) << 16) | (unsigned(battle(memory)) << 19);
         const auto hw = background(memory, bg);
         if (row.y == height || row.map != id || row.address != address || row.graphics != graphics ||
-            row.control != layout || row.origin != origin || row.epoch != room_epoch ||
+            row.control != layout || row.origin != origin || row.fine != fine || row.flags != flags || row.epoch != room_epoch ||
             (!row.definitions && y == 80)) {
+            validated_fields &= ~(1u << bg);
             row = field_row(memory, bg, y);
             row.map = id;
             row.address = address;
             row.graphics = graphics;
             row.control = layout;
             row.origin = origin;
+            row.fine = fine;
+            row.flags = flags;
             row.epoch = room_epoch;
         }
         row.hardware = hw;
@@ -564,7 +600,9 @@ CinematicSignal cinematic_signal(bool rendered) {
         (mode == 4 || mode == 7 || mode == 10 || mode == 11 ||
          mode == 12 || mode == 13 || dedicated_ui(memory));
     const bool captured = gpsp_wide_scanlines == height;
-    const bool field_ready = field && room_current && uses_field;
+    const unsigned required_fields = (memory.io[0] >> 8) & 14;
+    const bool field_ready = field && room_current && required_fields &&
+                             (validated_fields & required_fields) == required_fields;
     const bool ready = captured && (in_battle ||
         (!(memory.io[0] & 128) && (field_ready || (!field && !pause && !native_scene))));
     const bool scripted = !in_battle && !pause && mode == 1;
@@ -729,8 +767,8 @@ Frame Presentation::compose(bool enabled, const void* pixels, std::size_t pitch,
         layer.cells = ram(memory, pointers[index], bytes);
         if (!layer.cells) return fallback(Status::map);
         const auto* scroll = memory.ewram + scroll_table + 0x38 * index;
-        layer.loop_x = (info[0] >> 6) == 3 || (scroll[0x35] & 16);
-        layer.loop_y = (info[1] & 3) == 3 || (scroll[0x35] & 16);
+        layer.loop_x = (memory.ewram[map_scroll_flags] & 32) || (info[0] >> 6) == 3 || (scroll[0x35] & 16);
+        layer.loop_y = (memory.ewram[map_scroll_flags] & 16) || (info[1] & 3) == 3 || (scroll[0x35] & 16);
         const int scroll_x = 16 * static_cast<std::int16_t>(word(scroll));
         const int scroll_y = 16 * static_cast<std::int16_t>(word(scroll + 2));
         const bool validate_full = proven_frames_ < 2;
