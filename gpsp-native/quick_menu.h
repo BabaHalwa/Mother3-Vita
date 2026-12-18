@@ -4,6 +4,7 @@
 #include <vita2d.h>
 #include <array>
 #include <cstdint>
+#include "frontend_input.h"
 
 namespace quick {
 inline constexpr unsigned chord = SCE_CTRL_START | SCE_CTRL_SELECT;
@@ -20,6 +21,7 @@ struct Settings {
     std::uint8_t menu_style=0, motion=0;
     std::uint8_t startup_intro=1, menu_music=1, music_volume=42, menu_effects=1, effects_volume=55;
     std::uint8_t shader=0, gba_color=0, shader_intensity=100;
+    std::uint8_t touchscreen=1, touch_shortcuts=1;
     bool valid() const;
 };
 
@@ -63,6 +65,10 @@ public:
     float integrated() const;
     void draw_preview(bool foreground, float x, float y, float w, float h) const;
     void draw_fps(float fps) const;
+    void speed_indicator(bool enabled);
+    void draw_speed() const;
+    Action touch(const front::TouchEvent& event);
+    void cancel_touch();
 private:
     Page page=Page::home, previous=Page::home, outgoing=Page::home;
     Action confirmation=Action::none;
@@ -75,6 +81,7 @@ private:
         void set(float target, std::uint64_t now, unsigned time);
     };
     Tween selection, lift, style, switch_fill, slider_fill;
+    Tween speed_badge;
     std::uint64_t last=0, page_start=0, confirm_start=0, toast_start=0;
     unsigned page_duration=0;
     float page_phase=0;
@@ -83,6 +90,11 @@ private:
     unsigned switch_row=0;
     Sound sound=Sound::none;
     float credits_y=0, scroll_speed=0, scroll_target=0;
+    bool touch_down=false, credits_drag=false, slider_drag=false;
+    int touch_row=-1;
+    Page touch_page=Page::home;
+    float touch_last_y=0, credits_inertia=0;
+    std::uint64_t touch_time=0;
     const char* current_status=nullptr;
     vita2d_texture* atlas=nullptr;
     vita2d_texture* gradient=nullptr;
@@ -97,5 +109,21 @@ private:
     unsigned duration(unsigned full) const;
     void go(Page next, bool back=false);
     static unsigned rows(Page shown);
+    static int row_step(Page shown);
+    static int row_height(Page shown);
+    static float slider_offset(Page shown);
+    static float slider_width(Page shown);
+    struct Layout {
+        float x, blend, distance, modal_x, modal_y, modal_w, modal_h;
+    };
+    struct HitBox {
+        float x,y,w,h;
+        bool contains(front::Point point) const {
+            return point.x>=x && point.x<=x+w && point.y>=y && point.y<=y+h;
+        }
+    };
+    HitBox footer(unsigned index) const;
+    Layout layout() const;
+    std::uint8_t* slider_value();
 };
 }

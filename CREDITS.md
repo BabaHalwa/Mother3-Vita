@@ -22,7 +22,7 @@ BabaHalwa — development, interface, enhancements, menu music and sound effects
 
 - josiahg2502-glitch and the Mother3Recomp contributors for documenting the widescreen approach. [Mother3Recomp design reference](https://github.com/josiahg2502-glitch/Mother3Recomp/blob/master/src/m3_widescreen.cpp)
 - Matthew Stanley (mstan) and the GBARecomp contributors for early experiments. [GBARecomp](https://github.com/mstan/gbarecomp)
-- robin994 and the LiveArea Designer contributors. [LiveArea Designer](https://github.com/robin994/LiveAreaDesigner)
+- My best friend Deebs
 
 ## Startup music
 

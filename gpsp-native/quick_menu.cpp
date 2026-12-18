@@ -24,7 +24,7 @@ constexpr CreditLine credits[]{
     {"WIDESCREEN RESEARCH",true},{"josiahg2502-glitch"},{"Mother3Recomp contributors"},
     {"ENGLISH TRANSLATION",true},{"Clyde \"Tomato\" Mandelin"},{"JeffMan"},{"Chewy"},{"Lorenzooone"},{"Mother 3 Fan Translation Team"},
     {"TOOLS AND LIBRARIES",true},{"xerpi / libvita2d"},{"VitaSDK contributors"},{"Libretro / RetroArch contributors"},{"Vita audio playback reference"},
-    {"SPECIAL THANKS",true},{"Matthew Stanley (mstan)"},{"GBARecomp and early experiments"},{"LiveArea Designer contributors"},
+    {"SPECIAL THANKS",true},{"Matthew Stanley (mstan)"},{"GBARecomp and early experiments"},{"My best friend Deebs"},
     {"STARTUP MUSIC",true},{"Landscapes / Ian Aisling"},{"Music provided by Uppbeat"},
     {"TYPOGRAPHY",true},{"Fredoka"},{"Pixelify Sans"}
 };
@@ -55,7 +55,8 @@ bool Settings::valid() const {
     return enhanced<=1 && fullscreen<=1 && linear<=1 && borders<=1 && analog<=1 &&
         deadzone>=16 && deadzone<=112 && shortcuts<=2 && volume<=100 && mute<=1 && fps<=1 && diagnostics<=1 &&
         menu_style<=1 && motion<=2 && startup_intro<=1 && menu_music<=1 && menu_effects<=1 &&
-        music_volume<=100 && effects_volume<=100 && shader<8 && gba_color<=1 && shader_intensity<=100;
+        music_volume<=100 && effects_volume<=100 && shader<8 && gba_color<=1 && shader_intensity<=100 &&
+        touchscreen<=1 && touch_shortcuts<=1;
 }
 
 unsigned ChordInput::update(unsigned raw, bool& toggle) {
@@ -131,12 +132,14 @@ Sound Menu::take_sound() {
 }
 
 void Menu::scroll_input(unsigned held,int stick) {
+    if (credits_drag) return;
     constexpr float automatic=28;
     if (held&SCE_CTRL_UP) scroll_target=-195;
     else if (held&SCE_CTRL_DOWN) scroll_target=195;
     else if (std::abs(stick)>settings.deadzone)
         scroll_target=stick*1.65f;
     else scroll_target=settings.motion==2?0:automatic;
+    if (held&(SCE_CTRL_UP|SCE_CTRL_DOWN) || std::abs(stick)>settings.deadzone) credits_inertia=0;
 }
 float Menu::slide() const { return entering(position); }
 float Menu::integrated() const { return ease(position)*style.value(last); }
@@ -172,6 +175,8 @@ void Menu::animate(std::uint64_t now) {
         page==Page::audio && row==1 ? settings.menu_music :
         page==Page::audio && row==3 ? settings.menu_effects :
         page==Page::controls && row==1 ? settings.analog :
+        page==Page::controls && row==5 ? settings.touchscreen :
+        page==Page::controls && row==6 ? settings.touch_shortcuts :
         page==Page::system && row==2 ? settings.fps :
         page==Page::system && row==3 ? settings.diagnostics : page==Page::system && row==4 && settings.startup_intro;
     const bool same_switch=switch_page==page && switch_row==row;
@@ -183,8 +188,12 @@ void Menu::animate(std::uint64_t now) {
     switch_page=page;
     switch_row=row;
     if (page==Page::credits && open) {
-        scroll_speed+=(scroll_target-scroll_speed)*std::min(1.f,seconds*12);
-        credits_y=std::clamp(credits_y+seconds*scroll_speed,0.f,credits_length()-315.f);
+        if (!credits_drag) {
+            scroll_speed+=(scroll_target-scroll_speed)*std::min(1.f,seconds*12);
+            const bool inertial=std::abs(credits_inertia)>1;
+            credits_y=std::clamp(credits_y+seconds*(inertial?credits_inertia:scroll_speed),0.f,credits_length()-315.f);
+            credits_inertia*=std::exp(-seconds*6);
+        }
     }
     if (status!=current_status) {
         current_status=status;
@@ -194,6 +203,7 @@ void Menu::animate(std::uint64_t now) {
 }
 
 void Menu::go(Page next, bool back) {
+    cancel_touch();
     const bool modal=next==Page::confirm || page==Page::confirm;
     const auto time=duration(modal?150000:back?160000:180000);
     const float current=std::min(1.f,page_phase+progress(last,page_start,page_duration));
@@ -217,7 +227,8 @@ void Menu::go(Page next, bool back) {
 unsigned Menu::rows(Page shown) {
     switch(shown) {
     case Page::home: return 9;
-    case Page::save: case Page::load: case Page::audio: case Page::controls: return 5;
+    case Page::save: case Page::load: case Page::audio: return 5;
+    case Page::controls: return 7;
     case Page::system: return 6;
     case Page::display: return 9;
     case Page::confirm: return 2;
@@ -302,6 +313,8 @@ Action Menu::handle_input(unsigned pressed) {
         if (row==2) settings.deadzone=std::clamp(int(settings.deadzone)+direction*8,16,112);
         if (row==3) settings.shortcuts=(settings.shortcuts+3+direction)%3;
         if (row==4 && select) { Settings defaults; settings.mapping=defaults.mapping; settings.analog=1; settings.deadzone=64; settings.shortcuts=0; }
+        if (row==5) settings.touchscreen^=1;
+        if (row==6) settings.touch_shortcuts^=1;
         break;
     case Page::mapping: {
         const auto next=(settings.mapping[row]+physical.size()+direction)%physical.size();
@@ -415,9 +428,8 @@ void category(unsigned item,float x,float y,unsigned color) {
 void Menu::panel_page(Page shown,float x,float alpha,float focus,float focus_lift,unsigned active) const {
     if (alpha<=0) return;
     const auto tint=[&](unsigned c) { return opacity(c,alpha); };
-    const bool states=shown==Page::save || shown==Page::load;
-    const int step=states?72:shown==Page::mapping?32:(shown==Page::home || shown==Page::display)?43:47;
-    const int h=states?65:shown==Page::mapping?30:(shown==Page::home || shown==Page::display)?40:42;
+    const int step=row_step(shown);
+    const int h=row_height(shown);
     const float left=x+26;
     const float y=88+step*focus;
     const float press=progress(last,confirm_start,duration(100000));
@@ -496,7 +508,8 @@ void Menu::panel_page(Page shown,float x,float alpha,float focus,float focus_lif
             break;
         }
         case Page::controls: {
-            constexpr const char* labels[]{"Button mappings","Left stick movement","Deadzone","Right stick shortcuts","Restore controls"};
+            constexpr const char* labels[]{"Button mappings","Left stick movement","Deadzone","Right stick shortcuts","Restore controls",
+                "Touchscreen controls","Gameplay touch shortcuts"};
             label_text=labels[i];
             if (i==1) toggle=settings.analog;
             if (i==2) {
@@ -504,6 +517,8 @@ void Menu::panel_page(Page shown,float x,float alpha,float focus,float focus_lif
                 slider=(settings.deadzone-16)/96.f;
             }
             if (i==3) std::snprintf(value,sizeof value,"%s",settings.shortcuts==0?"Off":settings.shortcuts==1?"Mode / Scale":"Scale / Mode");
+            if (i==5) toggle=settings.touchscreen;
+            if (i==6) toggle=settings.touch_shortcuts;
             break;
         }
         case Page::mapping: {
@@ -545,8 +560,8 @@ void Menu::panel_page(Page shown,float x,float alpha,float focus,float focus_lif
         }
         if (slider>=0) {
             if (shown==page && active==i) slider=slider_fill.value(last);
-            const float start=shown==Page::audio?left+250:left+208;
-            const float width=shown==Page::audio?44:80;
+            const float start=x+slider_offset(shown);
+            const float width=slider_width(shown);
             vita2d_draw_rectangle(start,top+21,width,3,tint(focused?rose:deep));
             vita2d_draw_rectangle(start,top+21,width*slider,3,tint(focused?berry:sunflower));
             vita2d_draw_fill_circle(start+width*slider,top+22,4,secondary);
@@ -556,27 +571,27 @@ void Menu::panel_page(Page shown,float x,float alpha,float focus,float focus_lif
 
 void Menu::draw() {
     if (position<=0 || !atlas) return;
-    const float x=960-412*slide();
+    const auto geometry=layout();
+    const float x=geometry.x;
     vita2d_draw_rectangle(x-3,0,3,544,shadow);
     vita2d_draw_texture_scale(gradient,x,0,412.f/128,136);
     const float t=std::min(1.f,page_phase+progress(last,page_start,page_duration));
-    const float blend=page_blend(t,page_back);
+    const float blend=geometry.blend;
     const float travel=settings.motion==0?80:0;
     const bool clipped=t<1 && travel>0 && page!=Page::confirm && outgoing!=Page::confirm;
     if (clipped) {
         if (!vita2d_get_clipping_enabled()) vita2d_enable_clipping();
         vita2d_set_clip_rectangle(int(x),0,960,544);
     }
-    const float distance=page_back?-travel:travel;
+    const float distance=geometry.distance;
     const float focus=selection.value(last);
     if (page==Page::confirm || (outgoing==Page::confirm && t<1)) {
         const bool opening=page==Page::confirm;
         const float a=opening?blend:1-blend;
         panel_page(previous,x,1,confirmation_row,confirmation_row,confirmation_row);
         vita2d_draw_rectangle(x,0,412,544,opacity(deep,a*.68f));
-        const float scale=settings.motion==0?.96f+.04f*a:1;
-        const float w=362*scale, h=207*scale;
-        const float left=x+206-w/2, top=243-h/2;
+        const float w=geometry.modal_w,h=geometry.modal_h;
+        const float left=geometry.modal_x,top=geometry.modal_y;
         draw_card(left+3,top+5,w,h,opacity(shadow,a));
         draw_card(left,top,w,h,opacity(cream,a));
         const char* verb=confirmation==Action::save?"Overwrite slot?":confirmation==Action::erase?"Delete slot?":
@@ -609,7 +624,7 @@ void Menu::draw() {
         draw_card(left,461,362,35,opacity(deep,a));
         text(small,left+11,485,opacity(success?sunflower:cream,a),busy?"Working...":status);
     }
-    const float gx=x+32;
+    const float gx=footer(0).x+6;
     if (page==Page::credits) {
         vita_glyph(4,gx,515,cream);
         text(small,gx+17,524,cream,"Scroll");
@@ -617,11 +632,11 @@ void Menu::draw() {
         vita_glyph(0,gx,518,cream);
         text(small,gx+17,524,cream,"Select");
     }
-    vita_glyph(1,gx+105,518,cream);
-    text(small,gx+122,524,cream,"Back");
+    vita_glyph(1,footer(1).x+12,518,cream);
+    text(small,footer(1).x+29,524,cream,"Back");
     if (page==Page::save || page==Page::load) {
-        vita_glyph(10,gx+192,518,cream);
-        text(small,gx+209,524,cream,"Delete slot");
+        vita_glyph(10,footer(2).x+9,518,cream);
+        text(small,footer(2).x+26,524,cream,"Delete slot");
     }
     if (clipped) vita2d_disable_clipping();
 }
@@ -630,6 +645,118 @@ void Menu::draw_fps(float fps) const {
     if (!settings.fps) return;
     char value[28];
     std::snprintf(value,sizeof value,"%.1f FPS",fps);
-    text(metadata,14,22,cream,value);
+    text(metadata,14,speed_badge.value(last)>0?74:22,cream,value);
+}
+
+int Menu::row_step(Page shown) {
+    return shown==Page::save || shown==Page::load?72:shown==Page::mapping?32:
+        shown==Page::home || shown==Page::display?43:47;
+}
+int Menu::row_height(Page shown) {
+    return shown==Page::save || shown==Page::load?65:shown==Page::mapping?30:
+        shown==Page::home || shown==Page::display?40:42;
+}
+Menu::Layout Menu::layout() const {
+    const float t=std::min(1.f,page_phase+progress(last,page_start,page_duration));
+    const float blend=page_blend(t,page_back);
+    const float a=page==Page::confirm?blend:1-blend;
+    const float scale=settings.motion==0?.96f+.04f*a:1;
+    const float x=960-412*slide(),w=362*scale,h=207*scale;
+    return {x,blend,(page_back?-80.f:80.f)*(settings.motion==0),x+206-w/2,243-h/2,w,h};
+}
+Menu::HitBox Menu::footer(unsigned index) const {
+    constexpr float offsets[]{26,125,215}, widths[]{94,80,173};
+    return {layout().x+offsets[index],500,widths[index],40};
+}
+void Menu::speed_indicator(bool enabled) { speed_badge.set(enabled,last,duration(enabled?180000:160000)); }
+void Menu::draw_speed() const {
+    const float t=speed_badge.value(last);
+    if (!atlas || t<=0) return;
+    const float x=22-(settings.motion==0?12*(1-t):0),y=22;
+    draw_card(x,y,86,33,RGBA8(121,28,48,unsigned(205*t)));
+    for (unsigned i=0;i<2;++i)
+        for (unsigned j=0;j<10;++j)
+            vita2d_draw_rectangle(x+11+12*i+j,y+9+j*.7f,1,14-j*1.4f,opacity(cream,t));
+    text(compact,x+42,y+24,opacity(cream,t),"2");
+    vita_glyph(0,x+66,y+17,opacity(cream,t));
+}
+void Menu::cancel_touch() {
+    touch_down=credits_drag=slider_drag=false; touch_row=-1; credits_inertia=0;
+}
+std::uint8_t* Menu::slider_value() {
+    if (page==Page::audio) return row==0?&settings.volume:row==2?&settings.music_volume:row==4?&settings.effects_volume:nullptr;
+    if (page==Page::controls && row==2) return &settings.deadzone;
+    if (page==Page::display && row==8) return &settings.shader_intensity;
+    return nullptr;
+}
+float Menu::slider_offset(Page shown) { return shown==Page::audio?276:234; }
+float Menu::slider_width(Page shown) { return shown==Page::audio?44:80; }
+Action Menu::touch(const front::TouchEvent& event) {
+    if (event.cancelled) { cancel_touch(); return Action::none; }
+    const auto bounds=layout();
+    // Controls are actionable once their incoming page has settled.
+    if (!open || busy || !settings.touchscreen || position<1 || bounds.blend<1) {
+        cancel_touch(); return Action::none;
+    }
+    const float x=event.point.x-bounds.x,y=event.point.y;
+    const bool inside=x>=26 && x<=388;
+    int hit=inside && y>=88 && y<88+rows(page)*row_step(page)?
+        int((y-88)/row_step(page)):-1;
+    if (page==Page::confirm) {
+        const float local=event.point.y-bounds.modal_y;
+        hit=event.point.x>=bounds.modal_x+13 && event.point.x<=bounds.modal_x+bounds.modal_w-13?
+            (local>=89 && local<131?0:local>=137 && local<179?1:-1):-1;
+    }
+    if (event.pressed) {
+        touch_down=true; touch_page=page; touch_row=hit;
+        touch_last_y=y; touch_time=last;
+        if (page==Page::credits && inside && y>=88 && y<490) {
+            credits_drag=true; credits_inertia=scroll_speed=scroll_target=0;
+        }
+        if (hit>=0) {
+            row=unsigned(hit); slot=row;
+            confirm_start=last;
+        }
+    }
+    if (!touch_down || touch_page!=page) return Action::none;
+    if (credits_drag) {
+        if (event.held || event.released) {
+            const float delta=touch_last_y-y;
+            if (event.held && last>touch_time) {
+                credits_inertia=std::clamp(delta*1000000.f/(last-touch_time),-700.f,700.f);
+                credits_y=std::clamp(credits_y+delta,0.f,credits_length()-315.f);
+            }
+            touch_last_y=y; touch_time=last;
+        }
+        if (event.released) { credits_drag=false; touch_down=false; }
+        return Action::none;
+    }
+    auto* value=slider_value();
+    const float slider_left=slider_offset(page);
+    if (event.pressed) {
+        slider_drag=value && x>=slider_left-14 && hit>=0;
+        if (slider_drag) sound=Sound::confirm;
+    }
+    if (value && slider_drag && touch_row==int(row) && event.held) {
+        const float span=slider_width(page);
+        const float fraction=std::clamp((x-slider_left)/span,0.f,1.f);
+        const unsigned next=page==Page::controls?16+unsigned(std::round(fraction*12))*8:
+            unsigned(std::round(fraction*20))*5;
+        if (*value!=next || (page==Page::audio && row==0 && settings.mute)) {
+            *value=next;
+            if (page==Page::audio && row==0) settings.mute=0;
+            dirty=true;
+            if (event.pressed) sound=Sound::confirm;
+        }
+    }
+    if (!event.released) return Action::none;
+    touch_down=false;
+    if (!event.tap) return Action::none;
+    if (footer(1).contains(event.point)) return input(SCE_CTRL_CIRCLE);
+    if (footer(2).contains(event.point) && (page==Page::save || page==Page::load)) return input(SCE_CTRL_SQUARE);
+    if (footer(0).contains(event.point) && page!=Page::credits) return input(SCE_CTRL_CROSS);
+    if (hit<0 || hit!=touch_row) return Action::none;
+    if (slider_drag) { slider_drag=false; return Action::none; }
+    return input(SCE_CTRL_CROSS);
 }
 }

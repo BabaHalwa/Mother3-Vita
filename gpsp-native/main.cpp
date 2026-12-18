@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 #include "audio_output.h"
 #include "media.h"
+#include "touch_input.h"
 #ifdef GPSP_WIDESCREEN
 extern "C" {
 void m3_display_init();
@@ -71,6 +72,15 @@ quick::Menu menu;
 quick::ChordInput hotkey;
 bool suppress_input, menu_audio, menu_save_pending;
 bool intro_skip_held;
+bool fast_forward=false, speed_changed=false, present_guest_frame=true;
+bool previous_menu_open=false;
+unsigned touch_left_gestures=0,touch_right_gestures=0,speed_changes=0;
+std::uint64_t guest_presented=0,skipped_presentations=0;
+void set_fast_forward(bool enabled) {
+    if (fast_forward==enabled) return;
+    fast_forward=enabled; speed_changed=true; ++speed_changes;
+    front::reset_touch();
+}
 unsigned previous_pad;
 quick::Action menu_action=quick::Action::none;
 bool have_field_edges;
@@ -300,6 +310,7 @@ void present() {
     menu.draw_preview(true,left,top,w*scale,height*scale);
     menu.draw();
     menu.draw_fps(current_fps);
+    menu.draw_speed();
     vita2d_end_drawing();
     const auto present_start = sceKernelGetProcessTimeWide();
     cost.draw += present_start - draw_start;
@@ -322,6 +333,9 @@ void video(const void* pixels, unsigned w, unsigned h, std::size_t pitch) {
     const bool keep_pause_edges = showing_edges && signal.pause && !signal.ready && have_field_edges;
     have_field_edges = showing_edges && (keep_pause_edges || (signal.ready && !signal.battle));
     const m3wide::Memory memory{ewram, vram, palette_ram_converted, io_registers, oam_ram};
+    static std::array<std::uint16_t,m3wide::wide_width*height> fast_canvas;
+    static bool fast_canvas_ready=false;
+    if (!fast_forward) fast_canvas_ready=false;
     if (use_canvas) {
         w = m3wide::wide_width;
         target = wide_texture;
@@ -330,8 +344,24 @@ void video(const void* pixels, unsigned w, unsigned h, std::size_t pitch) {
             ++measured_frames;
         }
         if (showing_edges) ++extended_frames;
+        if (fast_forward) {
+            const auto start=sceKernelGetProcessTimeWide();
+            if (!fast_canvas_ready) {
+                const auto* old=static_cast<const std::uint8_t*>(vita2d_texture_get_datap(target));
+                const auto stride=vita2d_texture_get_stride(target);
+                for (unsigned y=0;y<height;++y)
+                    std::memcpy(fast_canvas.data()+y*m3wide::wide_width,old+y*stride,m3wide::wide_width*2);
+                fast_canvas_ready=true;
+            }
+            widescreen.forced_into(fast_canvas.data(),m3wide::wide_width,pixels,pitch,memory,keep_pause_edges);
+            widescreen_us+=sceKernelGetProcessTimeWide()-start;
+        }
     }
 #endif
+    if (!present_guest_frame) {
+        ++skipped_presentations;
+        return;
+    }
     const auto wait_start = sceKernelGetProcessTimeWide();
     if (rendered) vita2d_wait_rendering_done();
     const auto upload_start = sceKernelGetProcessTimeWide();
@@ -342,8 +372,11 @@ void video(const void* pixels, unsigned w, unsigned h, std::size_t pitch) {
 #ifdef GPSP_WIDESCREEN
     if (use_canvas) {
         const auto start = sceKernelGetProcessTimeWide();
-        widescreen.forced_into(reinterpret_cast<std::uint16_t*>(destination), stride / 2, pixels, pitch,
-                               memory, keep_pause_edges);
+        if (fast_forward) {
+            for (unsigned y=0;y<height;++y)
+                std::memcpy(destination+y*stride,fast_canvas.data()+y*m3wide::wide_width,m3wide::wide_width*2);
+        } else widescreen.forced_into(reinterpret_cast<std::uint16_t*>(destination), stride / 2, pixels, pitch,
+                                      memory, keep_pause_edges);
         widescreen_us += sceKernelGetProcessTimeWide() - start;
     } else
 #endif
@@ -357,9 +390,11 @@ void video(const void* pixels, unsigned w, unsigned h, std::size_t pitch) {
 #endif
     cost.upload += sceKernelGetProcessTimeWide()-upload_start;
     present();
+    ++guest_presented;
 }
 
 std::size_t audio_batch(const std::int16_t* samples, std::size_t frames) {
+    if (fast_forward) return frames;
     if (frames && !audio_this_frame) {
         const auto now = sceKernelGetProcessTimeWide();
         if (last_audio_production) worst_production_gap = std::max(worst_production_gap, now - last_audio_production);
@@ -400,16 +435,31 @@ void poll_input() {
     const auto physical=hotkey.update(pad.buttons,toggle);
     const auto pressed=physical&~previous_pad;
     previous_pad=physical;
-    if (toggle) { menu.toggle(); suppress_input=true; return; }
+    if (toggle) {
+        menu.toggle(); menu.cancel_touch(); front::reset_touch(); suppress_input=true; return;
+    }
+    const auto touch=front::poll_touch(sceKernelGetProcessTimeWide());
+    if (!menu.settings.touchscreen) { front::reset_touch(); menu.cancel_touch(); }
     if (menu.open || menu.position>0 || menu_audio) {
         if (!suppress_input) {
             const auto before=menu.settings;
             const auto action=menu.input(pressed);
             if (action!=quick::Action::none && menu_action==quick::Action::none) menu_action=action;
+            if (pressed) {
+                front::reset_touch(); menu.cancel_touch();
+            } else {
+                const auto touch_action=menu.touch(touch);
+                if (touch_action!=quick::Action::none && menu_action==quick::Action::none) menu_action=touch_action;
+            }
             if (std::memcmp(&before,&menu.settings,sizeof before)) apply_settings();
         }
         if (!pad.buttons) suppress_input=false;
         menu.scroll_input(suppress_input?0:pad.buttons,suppress_input?0:int(pad.ly)-128);
+        return;
+    }
+    if (menu.settings.touchscreen && menu.settings.touch_shortcuts && touch.double_side) {
+        if (touch.double_side<0) { ++touch_left_gestures; set_fast_forward(!fast_forward); }
+        else { ++touch_right_gestures; menu.toggle(); set_fast_forward(false); front::reset_touch(); suppress_input=true; }
         return;
     }
     if (suppress_input) {
@@ -461,6 +511,8 @@ int power_event(int, int, int flags, void*) {
 }
 
 void reset_after_load() {
+    set_fast_forward(false);
+    front::reset_touch(); menu.cancel_touch();
     buttons=0;
     suppress_input=true;
     last_texture=nullptr;
@@ -579,6 +631,7 @@ void persist_on_pause_or_exit() {
 }
 
 void play() {
+    front::start_touch();
     storage.start();
     storage.job.state.resize(retro_serialize_size());
     bool slots_scanned=false;
@@ -588,7 +641,9 @@ void play() {
     const auto callback = sceKernelCreateCallback("gpSP power", 0, power_event, nullptr);
     const int power_slot = callback < 0 ? callback : scePowerRegisterCallback(callback);
     if (power_slot < 0) std::fprintf(stderr, "power callback registration failed: %08x\n", unsigned(power_slot));
-    auto deadline = sceKernelGetProcessTimeWide();
+    front::SpeedClock schedule;
+    schedule.reset(sceKernelGetProcessTimeWide(),1);
+    auto& deadline=schedule.deadline;
     auto log_start = deadline;
     auto save_time = deadline;
     auto batch_start = translated_frames;
@@ -602,7 +657,8 @@ void play() {
     };
     unsigned display_sample_key=display_key();
 #endif
-    std::uint64_t fractional = 0;
+    auto& fractional=schedule.fraction;
+    std::uint64_t present_start_count=guest_presented,skipped_start_count=skipped_presentations;
     while (!quit) {
         sceKernelCheckCallback();
         SceAppMgrSystemEvent event{};
@@ -611,13 +667,15 @@ void play() {
             pause_changed = true;
         }
         if (pause_changed) {
+            set_fast_forward(false);
+            front::reset_touch(); menu.cancel_touch();
             pause_changed = false;
             persist_on_pause_or_exit();
             if (paused) {
                 if (menu_audio) media::suspend_menu_audio();
                 else audio.pause();
             } else if (menu_audio) media::start_menu_audio();
-            else {
+            else if (!speed_changed) {
                 audio.close();
                 audio.open(audio_rate);
             }
@@ -631,7 +689,24 @@ void play() {
         if (paused) { sceKernelDelayThreadCB(10000); continue; }
         const auto ui_start=sceKernelGetProcessTimeWide();
         poll_input();
+        if (menu.open!=previous_menu_open) {
+            previous_menu_open=menu.open;
+            set_fast_forward(false);
+            front::reset_touch(); menu.cancel_touch();
+        }
+        if (speed_changed) {
+            speed_changed=false;
+            if (!menu_audio && !menu.open && menu.position<=0) {
+                if (fast_forward) audio.close();
+                else audio.open(audio_rate);
+            }
+            schedule.reset(sceKernelGetProcessTimeWide(),fast_forward?2:1);
+            log_start=deadline; frames=0;
+            present_start_count=guest_presented; skipped_start_count=skipped_presentations;
+            last_audio_production=0;
+        }
         menu.animate(ui_start);
+        menu.speed_indicator(fast_forward);
         if (menu.open || menu.position>0 || menu_audio) {
             if (!menu_audio) {
                 audio.close();
@@ -663,6 +738,8 @@ void play() {
             frames=fractional=0;
             batch_start=translated_frames;
             last_audio_production=0;
+            schedule.reset(deadline,1);
+            present_start_count=guest_presented; skipped_start_count=skipped_presentations;
         }
 
 
@@ -677,9 +754,10 @@ void play() {
         audio_this_frame = false;
         cost = {};
         const auto frame_start = sceKernelGetProcessTimeWide();
+        present_guest_frame=schedule.present();
         retro_run();
         const auto audio_start = sceKernelGetProcessTimeWide();
-        audio.end_frame();
+        if (!fast_forward) audio.end_frame();
         const auto end = sceKernelGetProcessTimeWide();
         cost.audio = end - audio_start;
         cost.total = end - frame_start;
@@ -716,6 +794,12 @@ void play() {
                     std::fprintf(output, "fps=%.3f arm_dynarec=%s translated_frames=%llu\n",
                         frames * 1000000.0 / (now - log_start), translated_frames > batch_start ? "active" : "inactive",
                         static_cast<unsigned long long>(translated_frames - batch_start));
+                    const double seconds=(now-log_start)/1000000.0;
+                    std::fprintf(output,"guest_fps=%.3f presented_fps=%.3f actual_speed=%.3f target_speed=%u skipped_presentations=%llu touch_left=%u touch_right=%u speed_transitions=%u\n",
+                        frames/seconds,(guest_presented-present_start_count)/seconds,
+                        frames/seconds/59.727501,schedule.speed,
+                        static_cast<unsigned long long>(skipped_presentations-skipped_start_count),
+                        touch_left_gestures,touch_right_gestures,speed_changes);
                     audio.log(output);
 #ifdef GPSP_WIDESCREEN
                     std::fprintf(output,"display shader=%u gba_color=%u intensity=%u samples=%u draw_avg_us=%u gpu_wait_avg_us=%u\n",
@@ -748,13 +832,12 @@ void play() {
                     log_start = now;
                     batch_start = translated_frames;
                     frames = 0;
+                    present_start_count=guest_presented; skipped_start_count=skipped_presentations;
                 }
             }
             if (storage.log[0] || storage.save_pending) storage.submit();
         }
-        fractional += frame_ticks * 1000000;
-        deadline += fractional / clock_hz;
-        fractional %= clock_hz;
+        schedule.advance();
         const auto after = sceKernelGetProcessTimeWide();
         longest_service_us = std::max(longest_service_us, static_cast<unsigned>(after - end));
         previous_wake_late = 0;
@@ -768,7 +851,7 @@ void play() {
         }
         else {
             ++late_frames;
-            constexpr auto frame_us = frame_ticks * 1000000 / clock_hz;
+            const auto frame_us = frame_ticks * 1000000 / (clock_hz*schedule.speed);
             if (after - deadline > 2 * frame_us) {
                 deadline = after - frame_us;
                 ++pacing_rebases;
@@ -776,6 +859,7 @@ void play() {
         }
     }
     if (menu_audio) media::stop_menu_audio();
+    front::stop_touch();
     persist_on_pause_or_exit();
     storage.stop();
     if (rendered) vita2d_wait_rendering_done();

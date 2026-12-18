@@ -15,15 +15,16 @@ set(GPSP_SHADER_DIR "" CACHE PATH "Directory of offline-compiled display shaders
 set(vita2d "${CMAKE_CURRENT_SOURCE_DIR}/../audit-src/libvita2d/libvita2d")
 set(vita "${CMAKE_CURRENT_SOURCE_DIR}/../src/vita")
 find_package(ZLIB REQUIRED)
-add_executable(mother3-gpsp main.cpp audio_output.cpp quick_menu.cpp persistence.cpp media.cpp)
+add_executable(mother3-gpsp main.cpp audio_output.cpp quick_menu.cpp persistence.cpp media.cpp touch_input.cpp)
 target_include_directories(mother3-gpsp PRIVATE "${vita}" "${vita2d}/include"
     "${core}/libretro/libretro-common/include")
 target_compile_options(mother3-gpsp PRIVATE -Wall -Wextra -O2 -mcpu=cortex-a9)
 target_link_options(mother3-gpsp PRIVATE -Wl,--wrap=execute_arm_translate -Wl,--wrap=sceKernelOpenVMDomain -Wl,--wrap=sceKernelSyncVMDomain)
+target_link_options(mother3-gpsp PRIVATE "-Wl,-T,${CMAKE_CURRENT_SOURCE_DIR}/sce_metadata.ld")
 target_link_libraries(mother3-gpsp PRIVATE "${core}/gpsp_libretro_vita.a" "${vita2d}/libvita2d.a"
     ZLIB::ZLIB SceAudio_stub SceCtrl_stub SceDisplay_stub SceGxm_stub SceIofilemgr_stub
     SceKernelThreadMgr_stub SceLibKernel_stub ScePower_stub SceSysmem_stub SceSysmodule_stub
-    SceAppMgr_stub SceCommonDialog_stub SceAvPlayer_stub_weak m)
+    SceAppMgr_stub SceCommonDialog_stub SceAvPlayer_stub_weak SceTouch_stub m)
 vita_create_self(gpsp-eboot.bin mother3-gpsp UNSAFE)
 if(GPSP_WIDESCREEN)
     target_sources(mother3-gpsp PRIVATE widescreen.cpp shader_vita2d.c)
@@ -32,7 +33,7 @@ if(GPSP_WIDESCREEN)
     set(package mother3-gpsp-wide.vpk)
     set(title M3VT00007)
     set(display_name "Mother 3")
-    set(app_version "02.01")
+    set(app_version "02.02")
 else()
     set(package mother3-gpsp.vpk)
     set(title M3VT00006)
