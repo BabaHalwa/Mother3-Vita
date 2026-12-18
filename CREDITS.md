@@ -35,3 +35,10 @@ The redistribution package excludes the private startup video, menu sound files 
 - Fredoka by Milena Brandão, Hafontia and the Fredoka Project Authors. [Font metadata](https://github.com/google/fonts/blob/main/ofl/fredoka/METADATA.pb)
 - Pixelify Sans by Stefie Justprince and the Pixelify Sans Project Authors. [Font metadata](https://github.com/google/fonts/blob/main/ofl/pixelifysans/METADATA.pb)
 - Both fonts are distributed under the SIL Open Font License 1.1. The complete licenses are included in `gpsp-native/fonts/` and the VPK's `licenses/` directory.
+
+## Display shaders
+
+- LCD3x by Gigaherz and Sharp Bilinear Simple by rsn8887 and Themaister (public domain).
+- zFast LCD by Greg Hogan (SoltanGris42), GPL-2.0-or-later. Scale2x by Andrea Mazzoleni and CRT Easymode by EasyMode, GPL.
+- xBR 2x Fast by Hyllian/Jararaca (MIT) and Bicubic by Team XBMC and Stefanos A. (GPL-2.0-or-later). Upstream notices are retained in the fragment sources generated for the build.
+- Vita sources were referenced at `15393d506ef4b340bb87cd38b40f38ff6a941943` and GLSL at `69d34290a8bb300764b7fcf4171c820874c6e09a`. [Vita shader collection](https://github.com/frangarcj/vita-shader-collection/tree/15393d506ef4b340bb87cd38b40f38ff6a941943) · [Libretro GLSL shaders](https://github.com/libretro/glsl-shaders/tree/69d34290a8bb300764b7fcf4171c820874c6e09a)

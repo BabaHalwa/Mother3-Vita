@@ -19,6 +19,7 @@ struct Settings {
     std::uint8_t analog=1, deadzone=64, shortcuts=0, volume=100, mute=0, fps=0, diagnostics=1;
     std::uint8_t menu_style=0, motion=0;
     std::uint8_t startup_intro=1, menu_music=1, music_volume=42, menu_effects=1, effects_volume=55;
+    std::uint8_t shader=0, gba_color=0, shader_intensity=100;
     bool valid() const;
 };
 

@@ -41,5 +41,6 @@ cmake -S gpsp-native -B "$build" -G Ninja -DCMAKE_BUILD_TYPE=Release \
     -DCMAKE_TOOLCHAIN_FILE="$VITASDK/share/vita.toolchain.cmake" \
     -DGPSP_CORE_DIR="$source" -DGPSP_WIDESCREEN="$wide" \
     -DGPSP_PRIVATE_MEDIA_DIR="${GPSP_PRIVATE_MEDIA_DIR:-}" \
-    -DGPSP_PRIVATE_LIVEAREA_DIR="${GPSP_PRIVATE_LIVEAREA_DIR:-}"
+    -DGPSP_PRIVATE_LIVEAREA_DIR="${GPSP_PRIVATE_LIVEAREA_DIR:-}" \
+    -DGPSP_SHADER_DIR="${GPSP_SHADER_DIR:-}"
 cmake --build "$build" --parallel 2

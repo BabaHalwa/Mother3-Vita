@@ -11,6 +11,7 @@ set(core "${GPSP_CORE_DIR}")
 option(GPSP_WIDESCREEN "Build the separate experimental widescreen app" OFF)
 set(GPSP_PRIVATE_MEDIA_DIR "" CACHE PATH "Optional prepared private intro and audio directory")
 set(GPSP_PRIVATE_LIVEAREA_DIR "" CACHE PATH "Optional private sce_sys artwork directory")
+set(GPSP_SHADER_DIR "" CACHE PATH "Directory of offline-compiled display shaders")
 set(vita2d "${CMAKE_CURRENT_SOURCE_DIR}/../audit-src/libvita2d/libvita2d")
 set(vita "${CMAKE_CURRENT_SOURCE_DIR}/../src/vita")
 find_package(ZLIB REQUIRED)
@@ -25,7 +26,8 @@ target_link_libraries(mother3-gpsp PRIVATE "${core}/gpsp_libretro_vita.a" "${vit
     SceAppMgr_stub SceCommonDialog_stub SceAvPlayer_stub_weak m)
 vita_create_self(gpsp-eboot.bin mother3-gpsp UNSAFE)
 if(GPSP_WIDESCREEN)
-    target_sources(mother3-gpsp PRIVATE widescreen.cpp)
+    target_sources(mother3-gpsp PRIVATE widescreen.cpp shader_vita2d.c)
+    target_include_directories(mother3-gpsp PRIVATE "${vita2d}/source")
     target_compile_definitions(mother3-gpsp PRIVATE GPSP_WIDESCREEN)
     set(package mother3-gpsp-wide.vpk)
     set(title M3VT00007)
@@ -36,6 +38,12 @@ else()
     set(title M3VT00006)
     set(display_name "Mother 3 (gpSP)")
     set(app_version "01.02")
+endif()
+set(shader_files)
+if(GPSP_WIDESCREEN AND GPSP_SHADER_DIR)
+    foreach(shader RANGE 0 7)
+        list(APPEND shader_files FILE "${GPSP_SHADER_DIR}/${shader}.gxp" "shaders/${shader}.gxp")
+    endforeach()
 endif()
 set(livearea_files)
 if(GPSP_WIDESCREEN AND GPSP_PRIVATE_LIVEAREA_DIR)
@@ -58,6 +66,7 @@ endif()
 vita_create_vpk(${package} ${title} gpsp-eboot.bin VERSION "${app_version}" NAME "${display_name}"
     ${livearea_files}
     ${media_files}
+    ${shader_files}
     FILE "${credits}" "CREDITS.md"
     FILE "${core}/COPYING" "licenses/GPL-2.0.txt"
     FILE "${vita2d}/../LICENSE" "licenses/vita2d.txt"

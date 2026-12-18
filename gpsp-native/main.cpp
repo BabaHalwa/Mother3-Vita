@@ -1,6 +1,13 @@
 // SPDX-License-Identifier: GPL-2.0-only
 #include "audio_output.h"
 #include "media.h"
+#ifdef GPSP_WIDESCREEN
+extern "C" {
+void m3_display_init();
+void m3_display_fini();
+bool m3_display_draw(const vita2d_texture*,float,float,float,unsigned,bool,unsigned);
+}
+#endif
 #include "quick_menu.h"
 #include "persistence.h"
 #include "logging.h"
@@ -278,7 +285,13 @@ void present() {
     vita2d_start_drawing();
     vita2d_clear_screen();
     menu.draw_preview(false,left,top,w*scale,height*scale);
-    if (target) vita2d_draw_texture_scale(target,left,top,scale,scale);
+    if (target) {
+#ifdef GPSP_WIDESCREEN
+        if (!m3_display_draw(target,left,top,scale,menu.settings.shader,menu.settings.gba_color,
+                             menu.settings.shader_intensity))
+#endif
+            vita2d_draw_texture_scale(target,left,top,scale,scale);
+    }
     const float border=last_border*scale;
     if (border>0) {
         vita2d_draw_rectangle(left,top,border,height*scale,RGBA8(0,0,0,255));
@@ -580,6 +593,15 @@ void play() {
     auto save_time = deadline;
     auto batch_start = translated_frames;
     unsigned frames = 0;
+#ifdef GPSP_WIDESCREEN
+    std::uint64_t display_draw_us=0, display_wait_us=0;
+    unsigned display_samples=0;
+    const auto display_key=[] {
+        return unsigned(menu.settings.shader)*256+unsigned(menu.settings.gba_color)*128+
+               menu.settings.shader_intensity;
+    };
+    unsigned display_sample_key=display_key();
+#endif
     std::uint64_t fractional = 0;
     while (!quit) {
         sceKernelCheckCallback();
@@ -662,6 +684,17 @@ void play() {
         cost.audio = end - audio_start;
         cost.total = end - frame_start;
         cost.cpu = (audio_start - frame_start) - cost.wait - cost.upload - cost.draw - cost.present;
+#ifdef GPSP_WIDESCREEN
+        if (const unsigned key=display_key();key!=display_sample_key) {
+            display_sample_key=key;
+            display_draw_us=display_wait_us=display_samples=0;
+        }
+        if (cost.draw) {
+            display_draw_us+=cost.draw;
+            display_wait_us+=cost.wait;
+            ++display_samples;
+        }
+#endif
         cost.wake_late = previous_wake_late;
         if (cost.total + cost.wake_late > longest.total + longest.wake_late) longest = cost;
         ++frames;
@@ -684,6 +717,14 @@ void play() {
                         frames * 1000000.0 / (now - log_start), translated_frames > batch_start ? "active" : "inactive",
                         static_cast<unsigned long long>(translated_frames - batch_start));
                     audio.log(output);
+#ifdef GPSP_WIDESCREEN
+                    std::fprintf(output,"display shader=%u gba_color=%u intensity=%u samples=%u draw_avg_us=%u gpu_wait_avg_us=%u\n",
+                                 unsigned(menu.settings.shader),unsigned(menu.settings.gba_color),
+                                 unsigned(menu.settings.shader_intensity),display_samples,
+                                 unsigned(display_draw_us/std::max(1u,display_samples)),
+                                 unsigned(display_wait_us/std::max(1u,display_samples)));
+                    display_draw_us=display_wait_us=display_samples=0;
+#endif
                     std::fprintf(output, "pacing audio_max_gap_us=%llu late_frames=%llu rebases=%llu\n",
                                  static_cast<unsigned long long>(worst_production_gap),
                                  static_cast<unsigned long long>(late_frames), static_cast<unsigned long long>(pacing_rebases));
@@ -792,6 +833,9 @@ int main() {
     persistence::load_settings(menu.settings);
     // Finish firmware playback and close its decoder before gpSP opens the VM domain.
     intro_skip_held=menu.settings.startup_intro && media::play_intro();
+#ifdef GPSP_WIDESCREEN
+    m3_display_init();
+#endif
 
     retro_set_environment(environment);
     retro_set_video_refresh(video);
@@ -842,6 +886,7 @@ int main() {
         if (texture) vita2d_free_texture(texture);
 #ifdef GPSP_WIDESCREEN
         if (wide_texture) vita2d_free_texture(wide_texture);
+        m3_display_fini();
 #endif
         vita2d_fini();
     }

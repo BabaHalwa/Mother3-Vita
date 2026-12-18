@@ -15,6 +15,7 @@ constexpr auto berry=RGBA8(173,53,71,255), cream=RGBA8(255,237,204,255);
 constexpr auto rose=RGBA8(234,190,176,255), sunflower=RGBA8(232,188,70,255);
 constexpr auto shadow=RGBA8(50,14,23,255);
 constexpr const char* titles[]{"Quick menu","Save State","Load State","Display","Controls","Audio","System","Button mappings","Confirm","Credits"};
+constexpr const char* shaders[]{"Off","LCD3x","zFast LCD","Sharp Bilinear","Scale2x","xBR 2x Fast","Bicubic","CRT Easymode"};
 struct CreditLine { const char* text; bool heading=false; };
 constexpr CreditLine credits[]{
     {"VITA ADAPTATION",true},{"BabaHalwa"},{"Development, interface, enhancements,"},{"menu music and sound effects"},
@@ -54,7 +55,7 @@ bool Settings::valid() const {
     return enhanced<=1 && fullscreen<=1 && linear<=1 && borders<=1 && analog<=1 &&
         deadzone>=16 && deadzone<=112 && shortcuts<=2 && volume<=100 && mute<=1 && fps<=1 && diagnostics<=1 &&
         menu_style<=1 && motion<=2 && startup_intro<=1 && menu_music<=1 && menu_effects<=1 &&
-        music_volume<=100 && effects_volume<=100;
+        music_volume<=100 && effects_volume<=100 && shader<8 && gba_color<=1 && shader_intensity<=100;
 }
 
 unsigned ChordInput::update(unsigned raw, bool& toggle) {
@@ -167,6 +168,7 @@ void Menu::animate(std::uint64_t now) {
     selection.set(float(row),last,duration(90000));
     lift.set(float(row),last,duration(120000));
     const bool enabled=page==Page::display && row==3 ? settings.borders :
+        page==Page::display && row==7 ? settings.gba_color :
         page==Page::audio && row==1 ? settings.menu_music :
         page==Page::audio && row==3 ? settings.menu_effects :
         page==Page::controls && row==1 ? settings.analog :
@@ -174,7 +176,8 @@ void Menu::animate(std::uint64_t now) {
         page==Page::system && row==3 ? settings.diagnostics : page==Page::system && row==4 && settings.startup_intro;
     const bool same_switch=switch_page==page && switch_row==row;
     switch_fill.set(enabled,last,same_switch?duration(140000):0);
-    const float level=page==Page::controls?(settings.deadzone-16)/96.f:
+    const float level=page==Page::display?settings.shader_intensity/100.f:
+        page==Page::controls?(settings.deadzone-16)/96.f:
         (row==2?settings.music_volume:row==4?settings.effects_volume:settings.mute?0:settings.volume)/100.f;
     slider_fill.set(level,last,same_switch?duration(140000):0);
     switch_page=page;
@@ -215,7 +218,8 @@ unsigned Menu::rows(Page shown) {
     switch(shown) {
     case Page::home: return 9;
     case Page::save: case Page::load: case Page::audio: case Page::controls: return 5;
-    case Page::system: case Page::display: return 6;
+    case Page::system: return 6;
+    case Page::display: return 9;
     case Page::confirm: return 2;
     case Page::mapping: return 12;
     case Page::credits: return 0;
@@ -286,7 +290,10 @@ Action Menu::handle_input(unsigned pressed) {
         std::uint8_t* values[]{&settings.enhanced,&settings.fullscreen,&settings.linear,&settings.borders};
         if (row<4) *values[row]^=1;
         else if (row==4) settings.menu_style^=1;
-        else settings.motion=(settings.motion+3+direction)%3;
+        else if (row==5) settings.motion=(settings.motion+3+direction)%3;
+        else if (row==6) settings.shader=(settings.shader+8+direction)%8;
+        else if (row==7) settings.gba_color^=1;
+        else settings.shader_intensity=std::clamp(int(settings.shader_intensity)+5*direction,0,100);
         break;
     }
     case Page::controls:
@@ -409,8 +416,8 @@ void Menu::panel_page(Page shown,float x,float alpha,float focus,float focus_lif
     if (alpha<=0) return;
     const auto tint=[&](unsigned c) { return opacity(c,alpha); };
     const bool states=shown==Page::save || shown==Page::load;
-    const int step=states?72:shown==Page::mapping?32:shown==Page::home?43:47;
-    const int h=states?65:shown==Page::mapping?30:shown==Page::home?40:42;
+    const int step=states?72:shown==Page::mapping?32:(shown==Page::home || shown==Page::display)?43:47;
+    const int h=states?65:shown==Page::mapping?30:(shown==Page::home || shown==Page::display)?40:42;
     const float left=x+26;
     const float y=88+step*focus;
     const float press=progress(last,confirm_start,duration(100000));
@@ -473,12 +480,19 @@ void Menu::panel_page(Page shown,float x,float alpha,float focus,float focus_lif
             continue;
         }
         case Page::display: {
-            constexpr const char* labels[]{"Display mode","Screen scale","Texture filter","Cinematic borders","Menu Style","Motion Effects"};
+            constexpr const char* labels[]{"Display mode","Screen scale","Texture filter","Cinematic borders","Menu Style","Motion Effects",
+                "Shader","GBA Color Correction","Shader Intensity"};
             constexpr const char* motion[]{"Full","Reduced","Off"};
             const char* options[]{settings.enhanced?"Enhanced":"Normal",settings.fullscreen?"Fullscreen":"3x",
-                settings.linear?"Linear":"Nearest","",settings.menu_style?"Overlay":"Integrated",motion[settings.motion]};
+                settings.linear?"Linear":"Nearest","",settings.menu_style?"Overlay":"Integrated",motion[settings.motion],
+                shaders[settings.shader],"",""};
             label_text=labels[i]; std::snprintf(value,sizeof value,"%s",options[i]);
             if (i==3) toggle=settings.borders;
+            if (i==7) toggle=settings.gba_color;
+            if (i==8) {
+                slider=settings.shader_intensity/100.f;
+                std::snprintf(value,sizeof value,"%u%%",unsigned(settings.shader_intensity));
+            }
             break;
         }
         case Page::controls: {
