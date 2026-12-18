@@ -16,7 +16,7 @@ BabaHalwa — development, interface, enhancements, menu music and sound effects
 - zlib by Jean-loup Gailly and Mark Adler, zlib license. [VitaSDK zlib package recipe](https://github.com/vitasdk/packages/tree/master/zlib)
 - VitaSDK contributors, including the Vita platform headers and system import stubs. Startup playback uses the Vita's native SceAvPlayer API. [VitaSDK](https://vitasdk.org/) · [AVPlayer API](https://docs.vitasdk.org/avplayer_8h.html)
 - Libretro and RetroArch contributors provided the reference for asynchronous Vita audio buffer ownership. Rinnegatamante and the vitaGL and OpenFMV contributors provided technical references for AVPlayer and GXM. [RetroArch audio fix](https://github.com/libretro/RetroArch/commit/3df09555d4eb807728a684a16f87f7ae9a6a1120) · [vitaGL AVPlayer sample](https://github.com/Rinnegatamante/vitaGL/blob/master/samples/video_playback/main.c) · [OpenFMV player](https://github.com/Rinnegatamante/OpenFMV/blob/master/player.c)
-- FFmpeg and x264 contributors. These are offline tools used to prepare the private media. [FFmpeg](https://ffmpeg.org/) · [x264](https://www.videolan.org/developers/x264.html)
+- FFmpeg and x264 contributors. These are offline tools used to prepare startup video and menu audio. [FFmpeg](https://ffmpeg.org/) · [x264](https://www.videolan.org/developers/x264.html)
 
 ## Widescreen research and special thanks
 
@@ -26,9 +26,9 @@ BabaHalwa — development, interface, enhancements, menu music and sound effects
 
 ## Startup music
 
-“Landscapes” by Ian Aisling. Music provided by Uppbeat for the optional private intro. [Track](https://uppbeat.io/music/tracks/ian-aisling/landscapes)
+“Landscapes” by Ian Aisling. Music provided by Uppbeat for the optional startup intro. [Track](https://uppbeat.io/music/tracks/ian-aisling/landscapes)
 
-The redistribution package excludes the private startup video, menu sound files and custom LiveArea artwork.
+The release includes user-supplied startup video, menu audio and custom LiveArea artwork approved for redistribution. These assets retain their respective authors' rights and are not relicensed under the GPL. ROM and BIOS files are not included.
 
 ## Typography
 

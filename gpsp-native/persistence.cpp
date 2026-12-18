@@ -8,6 +8,7 @@
 #include <cstring>
 #include <ctime>
 #include <string>
+#include <chrono>
 
 namespace persistence {
 namespace {
@@ -20,6 +21,8 @@ struct StateHeader {
     std::uint64_t time;
 };
 struct SettingsHeader { std::uint32_t magic, version, size, checksum; };
+struct AutoHeader { StateHeader state; std::uint32_t stored_size, battery; };
+static_assert(sizeof(AutoHeader)==48);
 static_assert(sizeof(StateHeader)==40 && sizeof(SettingsHeader)==16);
 unsigned crc(const void* data, std::size_t size, unsigned seed=0) {
     return crc32(seed,static_cast<const Bytef*>(data),size);
@@ -29,8 +32,10 @@ unsigned checksum(StateHeader h,const Thumbnail& image,const std::vector<std::ui
     return crc(state.data(),state.size(),crc(image.data(),sizeof image,crc(&h,sizeof h)));
 }
 struct Block { const void* data; std::size_t size; };
+bool exists(const std::string& path);
 
-bool save_file(const std::string& path,std::initializer_list<Block> blocks) {
+bool save_file(const std::string& path,std::initializer_list<Block> blocks,
+               const std::atomic<bool>* enabled=nullptr) {
     const auto temporary=path+".tmp", backup=path+".bak";
     const auto fd=sceIoOpen(temporary.c_str(),SCE_O_WRONLY|SCE_O_CREAT|SCE_O_TRUNC,0666);
     if (fd<0) return false;
@@ -48,12 +53,16 @@ bool save_file(const std::string& path,std::initializer_list<Block> blocks) {
     if (ok) ok=sceIoSyncByFd(fd,0)>=0;
     ok=sceIoClose(fd)>=0 && ok;
     if (!ok) return false;
+    if (enabled && !enabled->load(std::memory_order_acquire)) return false;
     SceIoStat stat{};
     if (sceIoGetstat(path.c_str(),&stat)>=0) {
         sceIoRemove(backup.c_str());
         if (sceIoRename(path.c_str(),backup.c_str())<0) return false;
     }
-    return sceIoRename(temporary.c_str(),path.c_str())>=0;
+    if (sceIoRename(temporary.c_str(),path.c_str())>=0) return true;
+    // A failed replacement must leave the last checkpoint available at its path.
+    if (!exists(path)) sceIoRename(backup.c_str(),path.c_str());
+    return false;
 }
 bool exists(const std::string& path) {
     SceIoStat stat{};
@@ -72,6 +81,66 @@ bool read_state(const std::string& path,Slot& slot,std::vector<std::uint8_t>& da
     std::fclose(file);
     if (valid) slot.time=h.time;
     return valid;
+}
+
+using Clock=std::chrono::steady_clock;
+unsigned elapsed(Clock::time_point start) {
+    return std::chrono::duration_cast<std::chrono::microseconds>(Clock::now()-start).count();
+}
+unsigned auto_checksum(AutoHeader h,const Thumbnail& image,const std::vector<std::uint8_t>& packed) {
+    h.state.checksum=0;
+    return crc(packed.data(),packed.size(),crc(image.data(),sizeof image,crc(&h,sizeof h)));
+}
+bool read_auto(const std::string& path,Job& job) {
+    auto* file=std::fopen(path.c_str(),"rb");
+    if (!file) return false;
+    AutoHeader h{};
+    auto& s=h.state;
+    bool ok=std::fread(&h,sizeof h,1,file)==1 && s.magic==state_magic && s.version==2 &&
+        s.rom==rom_crc && s.bios==bios_crc && s.core==core_version && s.format==state_format &&
+        s.size==job.state.size() && s.time<4102444800ull && h.stored_size>0 &&
+        h.stored_size<=compressBound(job.state.size()) &&
+        h.battery==crc(job.battery.data(),job.battery.size());
+    std::vector<std::uint8_t> packed;
+    if (ok) {
+        packed.resize(h.stored_size);
+        ok=std::fread(job.resume.picture.data(),sizeof job.resume.picture,1,file)==1 &&
+            std::fread(packed.data(),packed.size(),1,file)==1 && std::fgetc(file)==EOF &&
+            s.checksum==auto_checksum(h,job.resume.picture,packed);
+    }
+    std::fclose(file);
+    if (ok) {
+        uLongf size=job.state.size();
+        ok=uncompress(job.state.data(),&size,packed.data(),packed.size())==Z_OK && size==job.state.size();
+    }
+    if (ok) { job.resume.present=true; job.resume.time=s.time; }
+    return ok;
+}
+void auto_state(Job& job) {
+    const std::string path=std::string(directory)+"/auto-resume.dat";
+    job.success=false;
+    job.pack_us=job.io_us=0;
+    const auto start=Clock::now();
+    if (job.action==quick::Action::load) {
+        job.resume={};
+        job.success=read_auto(path,job) || read_auto(path+".bak",job);
+        job.io_us=elapsed(start);
+    } else if (job.action==quick::Action::save) {
+        if (job.automatic_enabled && !job.automatic_enabled->load(std::memory_order_acquire)) return;
+        std::vector<std::uint8_t> packed(compressBound(job.state.size()));
+        uLongf size=packed.size();
+        if (compress2(packed.data(),&size,job.state.data(),job.state.size(),Z_BEST_SPEED)!=Z_OK) return;
+        packed.resize(size);
+        AutoHeader h{{state_magic,2,rom_crc,bios_crc,core_version,state_format,
+                      static_cast<unsigned>(job.state.size()),0,static_cast<std::uint64_t>(std::time(nullptr))},
+                     static_cast<unsigned>(size),crc(job.battery.data(),job.battery.size())};
+        h.state.checksum=auto_checksum(h,job.picture,packed);
+        job.pack_us=elapsed(start);
+        const auto write=Clock::now();
+        job.success=save_file(path,{{&h,sizeof h},{job.picture.data(),sizeof job.picture},{packed.data(),packed.size()}},
+                              job.automatic_enabled);
+        job.io_us=elapsed(write);
+    }
 }
 
 std::uint32_t u32(const std::uint8_t* p) {
@@ -107,7 +176,8 @@ bool layout(const std::uint8_t* data,const std::uint8_t* expected,std::size_t n,
 bool matching_state_layout(const std::vector<std::uint8_t>& input,const std::vector<std::uint8_t>& reference) {
     return input.size()==reference.size() && layout(input.data(),reference.data(),input.size(),0);
 }
-bool load_settings(quick::Settings& settings) {
+bool load_settings(quick::Settings& settings,bool* repaired) {
+    if (repaired) *repaired=false;
     for (const auto& path : {std::string(config),std::string(config)+".bak"}) {
         auto* file=std::fopen(path.c_str(),"rb");
         if (!file) continue;
@@ -119,15 +189,26 @@ bool load_settings(quick::Settings& settings) {
         constexpr auto v201_size=offsetof(quick::Settings,touchscreen);
         constexpr auto v202_size=offsetof(quick::Settings,fast_speed);
         constexpr auto v202_refined_size=offsetof(quick::Settings,fast_frameskip);
+        constexpr auto v202_frameskip_size=offsetof(quick::Settings,auto_resume);
+        constexpr auto v202_resume_size=offsetof(quick::Settings,auto_interval);
+        constexpr auto v202_layout_size=offsetof(quick::Settings,auto_notifications);
         const bool ok=std::fread(&h,sizeof h,1,file)==1 && h.magic==settings_magic &&
             h.version==format_version &&
             (h.size==sizeof candidate || h.size==v110_size || h.size==v111_size ||
              h.size==v20_size || h.size==v201_size || h.size==v202_size ||
-             h.size==v202_refined_size) &&
+             h.size==v202_refined_size || h.size==v202_frameskip_size || h.size==v202_resume_size || h.size==v202_layout_size) &&
             std::fread(&candidate,h.size,1,file)==1 && std::fgetc(file)==EOF &&
-            h.checksum==crc(&candidate,h.size) && candidate.valid();
+            h.checksum==crc(&candidate,h.size);
         std::fclose(file);
-        if (ok) { settings=candidate; return true; }
+        if (ok) {
+            const bool fixed=candidate.repair_touch();
+            if (!candidate.valid()) continue;
+            if (repaired) *repaired=fixed;
+            // Old builds used one master touchscreen toggle. Preserve its disabled
+            // behavior while allowing navigation and gameplay to diverge now.
+            if (h.size<=v202_resume_size && !candidate.touchscreen) candidate.touch_shortcuts=0;
+            settings=candidate; return true;
+        }
     }
     return false;
 }
@@ -139,11 +220,13 @@ void Job::run() {
     }
     if (!scan && action==quick::Action::none) return;
     sceIoMkdir(directory,0777);
-    const auto path_for=[](unsigned i) { return std::string(directory)+"/slot-"+std::to_string(i+1)+".dat"; };
+    if (automatic) { auto_state(*this); return; }
+    const auto path_for=[&](unsigned i) { return quick?std::string(directory)+"/quick-save.dat":
+        std::string(directory)+"/slot-"+std::to_string(i+1)+".dat"; };
     const auto path=path_for(slot), backup=path+".bak";
     auto populate=[&](unsigned i) {
         const auto name=path_for(i), old=name+".bak";
-        auto& entry=slots[i];
+        auto& entry=quick?quick_slot:slots[i];
         entry={};
         const bool valid=read_state(name,entry,state) || read_state(old,entry,state);
         entry.present=valid || exists(name) || exists(old);
@@ -156,12 +239,12 @@ void Job::run() {
                       static_cast<unsigned>(state.size()),0,static_cast<std::uint64_t>(std::time(nullptr))};
         h.checksum=checksum(h,picture,state);
         success=save_file(path,{{&h,sizeof h},{picture.data(),sizeof picture},{state.data(),state.size()}});
-        if (success) slots[slot]={true,h.time,picture};
+        if (success) (quick?quick_slot:slots[slot])={true,h.time,picture};
     }
     if (action==quick::Action::erase) {
         success=(!exists(backup) || sceIoRemove(backup.c_str())>=0) &&
                 (!exists(path) || sceIoRemove(path.c_str())>=0);
-        if (success) slots[slot]={};
+        if (success) (quick?quick_slot:slots[slot])={};
     }
 }
 }

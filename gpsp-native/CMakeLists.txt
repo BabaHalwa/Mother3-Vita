@@ -15,8 +15,18 @@ set(GPSP_SHADER_DIR "" CACHE PATH "Directory of offline-compiled display shaders
 set(vita2d "${CMAKE_CURRENT_SOURCE_DIR}/../audit-src/libvita2d/libvita2d")
 set(vita "${CMAKE_CURRENT_SOURCE_DIR}/../src/vita")
 find_package(ZLIB REQUIRED)
+find_package(Python3 REQUIRED COMPONENTS Interpreter)
+set(safe_vita2d "${CMAKE_BINARY_DIR}/vita2d-safe")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/prepare_vita2d.py")
+execute_process(COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/prepare_vita2d.py"
+    "${vita2d}/source" "${safe_vita2d}" COMMAND_ERROR_IS_FATAL ANY)
 add_executable(mother3-gpsp main.cpp audio_output.cpp quick_menu.cpp persistence.cpp media.cpp touch_input.cpp)
-target_include_directories(mother3-gpsp PRIVATE "${vita}" "${vita2d}/include"
+if(GPSP_WIDESCREEN)
+    target_sources(mother3-gpsp PRIVATE "${safe_vita2d}/vita2d_draw_safe.c" "${safe_vita2d}/vita2d_texture_safe.c")
+    set_source_files_properties(quick_menu.cpp shader_vita2d.c "${safe_vita2d}/vita2d_draw_safe.c"
+        "${safe_vita2d}/vita2d_texture_safe.c" PROPERTIES COMPILE_OPTIONS "-g1")
+endif()
+target_include_directories(mother3-gpsp PRIVATE "${vita}" "${vita2d}/include" "${vita2d}/source" "${safe_vita2d}"
     "${core}/libretro/libretro-common/include")
 target_compile_options(mother3-gpsp PRIVATE -Wall -Wextra -O2 -mcpu=cortex-a9)
 target_link_options(mother3-gpsp PRIVATE -Wl,--wrap=execute_arm_translate -Wl,--wrap=sceKernelOpenVMDomain -Wl,--wrap=sceKernelSyncVMDomain)
@@ -33,7 +43,7 @@ if(GPSP_WIDESCREEN)
     set(package mother3-gpsp-wide.vpk)
     set(title M3VT00007)
     set(display_name "Mother 3")
-    set(app_version "02.02")
+    set(app_version "02.10")
 else()
     set(package mother3-gpsp.vpk)
     set(title M3VT00006)
@@ -72,6 +82,7 @@ vita_create_vpk(${package} ${title} gpsp-eboot.bin VERSION "${app_version}" NAME
     FILE "${core}/COPYING" "licenses/GPL-2.0.txt"
     FILE "${vita2d}/../LICENSE" "licenses/vita2d.txt"
     FILE "${CMAKE_CURRENT_SOURCE_DIR}/licenses/zlib.txt" "licenses/zlib.txt"
+    FILE "${CMAKE_CURRENT_SOURCE_DIR}/licenses/shaders.txt" "licenses/shaders.txt"
     FILE "${CMAKE_CURRENT_SOURCE_DIR}/fonts/strawberry.bin" "fonts/strawberry.bin"
     FILE "${CMAKE_CURRENT_SOURCE_DIR}/fonts/fredoka-OFL.txt" "licenses/fredoka-OFL.txt"
     FILE "${CMAKE_CURRENT_SOURCE_DIR}/fonts/pixelifysans-OFL.txt" "licenses/pixelifysans-OFL.txt"

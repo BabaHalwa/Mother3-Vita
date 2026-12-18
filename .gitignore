@@ -7,6 +7,8 @@
 /video/
 /sounds/
 /dumps/
+/ux0:data/
+*.log
 *.psp2dmp
 *.mp3
 *.mp4

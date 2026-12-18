@@ -5,6 +5,8 @@
 #include <array>
 #include <cstdint>
 #include "frontend_input.h"
+#include "touch_shortcuts.h"
+#include "auto_save_notice.h"
 
 namespace quick {
 inline constexpr unsigned chord = SCE_CTRL_START | SCE_CTRL_SELECT;
@@ -24,7 +26,12 @@ struct Settings {
     std::uint8_t touchscreen=1, touch_shortcuts=1;
     std::uint8_t fast_speed=2, fast_audio=1, fast_volume=65;
     std::uint8_t fast_frameskip=0;
+    std::uint8_t auto_resume=1; // Off / Ask on Startup / Automatic
+    std::uint8_t auto_interval=5;
+    front::TouchConfig touch;
+    std::uint8_t auto_notifications=1;
     bool valid() const;
+    bool repair_touch();
 };
 
 class ChordInput {
@@ -35,8 +42,8 @@ private:
     bool consumed=false;
 };
 
-enum class Page { home, save, load, display, controls, audio, system, mapping, confirm, credits };
-enum class Action { none, save, load, erase, restart, exit };
+enum class Page { home, save, load, display, controls, audio, system, mapping, confirm, credits, touch };
+enum class Action { none, save, load, erase, restart, exit, resume, start_normally, quick_save, quick_load };
 enum class Sound { none, navigate, confirm, cancel, pause };
 
 struct Slot {
@@ -51,6 +58,9 @@ public:
     float position=0;
     Settings settings;
     std::array<Slot, 5> slots;
+    Slot resume_slot;
+    void show_resume();
+    bool showing_resume() const;
     bool dirty=false;
     bool busy=false;
     const char* status=nullptr;
@@ -60,6 +70,9 @@ public:
     void toggle();
     void animate(std::uint64_t now);
     Action input(unsigned pressed);
+    // Raw physical input is required here; START/SELECT gameplay pulses are delayed.
+    bool capture_buttons(unsigned raw);
+    unsigned shared_actions(unsigned action) const;
     Sound take_sound();
     void scroll_input(unsigned held,int stick);
     void draw();
@@ -71,9 +84,23 @@ public:
     void draw_speed() const;
     Action touch(const front::TouchEvent& event);
     void cancel_touch();
+    void open_page(Page next);
+    void confirm_quick_load();
+    void notify(const char* message);
+    void draw_feedback() const;
+    void auto_save_started();
+    void auto_save_finished(bool success);
+    void draw_auto_save() const;
+    float editor_blend() const;
+    bool editor_transitioning() const;
 private:
     Page page=Page::home, previous=Page::home, outgoing=Page::home;
     Action confirmation=Action::none;
+    enum class MappingDialog { none, capture, conflict };
+    MappingDialog mapping_dialog=MappingDialog::none;
+    unsigned pending_button=0;
+    bool capture_armed=false;
+    void finish_mapping(bool assign);
     unsigned row=0, outgoing_row=0, confirmation_row=0;
     struct Tween {
         float from=0, to=0;
@@ -84,6 +111,26 @@ private:
     };
     Tween selection, lift, style, switch_fill, slider_fill;
     Tween speed_badge;
+    Tween resume_animation;
+    bool resume_prompt=false;
+    unsigned resume_choice=0;
+    void draw_resume() const;
+    Tween editor_animation,layout_animation,icon_selection,icon_row;
+    unsigned editor_zone=0,editor_gesture=1,editor_action=0,editor_section=0,old_layout=0;
+    bool editor_testing=false;
+    std::uint64_t gesture_demo=0;
+    unsigned changed_layout=0,changed_zone=0,changed_gesture=0;
+    std::uint64_t assignment_changed=0;
+    front::AutoSaveNotice save_notice;
+    front::ZoneGestures test_gestures;
+    std::array<char,96> feedback{};
+    std::uint64_t feedback_time=0;
+    void draw_touch_editor() const;
+    void editor_input(unsigned pressed);
+    void editor_touch(const front::TouchEvent& event);
+    void editor_layout(unsigned next);
+    void editor_select();
+    void validate_editor();
     std::uint64_t last=0, page_start=0, confirm_start=0, toast_start=0;
     unsigned page_duration=0;
     float page_phase=0;
@@ -101,6 +148,7 @@ private:
     vita2d_texture* atlas=nullptr;
     vita2d_texture* gradient=nullptr;
     vita2d_texture* card=nullptr;
+    vita2d_texture* icons=nullptr;
     struct Glyph { std::uint16_t x,y; std::uint8_t w,h; std::int8_t left,top; std::uint16_t advance; };
     std::array<std::array<Glyph,95>,7> glyphs{};
     enum Face { title, heading, label, compact, small, metadata, number };

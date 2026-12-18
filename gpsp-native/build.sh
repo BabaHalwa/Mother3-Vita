@@ -4,6 +4,11 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 : "${VITASDK:=/home/halwa/vitasdk}"
 export VITASDK PATH="$VITASDK/bin:$PATH"
+if [[ -d release-assets ]]; then
+    : "${GPSP_PRIVATE_MEDIA_DIR:=$PWD/release-assets/media}"
+    : "${GPSP_PRIVATE_LIVEAREA_DIR:=$PWD/release-assets/sce_sys}"
+    : "${GPSP_SHADER_DIR:=$PWD/release-assets/shaders}"
+fi
 revision=6d362f608b1ea758062c8a0720f921946229ecf6
 upstream="$PWD/audit-src/gpsp-hybrid"
 source="$PWD/build-gpsp-native/core"

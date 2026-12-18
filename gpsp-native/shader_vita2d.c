@@ -1,11 +1,14 @@
 // SPDX-License-Identifier: GPL-2.0-only
 // Extend the pinned libvita2d translation unit to share its GXM patcher.
-#include "vita2d.c"
+#include "vita2d_safe.c"
 #include <malloc.h>
 #include <stdbool.h>
 #include <stdio.h>
 
 extern const uint16_t gba_cc_lut[32768];
+static unsigned gxm_allocation_failures;
+void m3_gxm_allocation_failed(void) { ++gxm_allocation_failures; }
+unsigned m3_gxm_failures(void) { return gxm_allocation_failures; }
 static vita2d_texture *palette_texture;
 static struct DisplayProgram {
     SceGxmProgram *gxp;
@@ -69,7 +72,7 @@ bool m3_display_draw(const vita2d_texture *texture,float x,float y,float scale,
     if (!intensity) mode=0;
     if (mode>=8 || (!color && !mode) || !palette_texture) return false;
     const struct DisplayProgram *program=&display_programs[mode];
-    if (!program->fragment) return false;
+    if (!texture || !program->fragment || !program->controls || !vita2d_get_linear_indices()) return false;
     const float w=vita2d_texture_get_width(texture),h=vita2d_texture_get_height(texture);
     vita2d_texture_vertex *quad=vita2d_pool_memalign(4*sizeof(*quad),16);
     if (!quad) return false;
@@ -89,12 +92,14 @@ bool m3_display_draw(const vita2d_texture *texture,float x,float y,float scale,
     sceGxmSetFragmentProgram(_vita2d_context,program->fragment);
     void *vertices=NULL,*fragment=NULL;
     if (sceGxmReserveVertexDefaultUniformBuffer(_vita2d_context,&vertices)<0 ||
-        sceGxmReserveFragmentDefaultUniformBuffer(_vita2d_context,&fragment)<0) return false;
-    sceGxmSetUniformDataF(vertices,_vita2d_textureWvpParam,0,16,_vita2d_ortho_matrix);
+        sceGxmReserveFragmentDefaultUniformBuffer(_vita2d_context,&fragment)<0 || !vertices || !fragment) {
+        m3_gxm_allocation_failed(); return false;
+    }
+    if (sceGxmSetUniformDataF(vertices,_vita2d_textureWvpParam,0,16,_vita2d_ortho_matrix)<0) return false;
     const float geometry[]={w,h,w*scale,h*scale};
     const float controls[]={intensity/100.f,color?1.f:0.f,0,0};
-    if (program->geometry) sceGxmSetUniformDataF(fragment,program->geometry,0,4,geometry);
-    sceGxmSetUniformDataF(fragment,program->controls,0,4,controls);
+    if (program->geometry && sceGxmSetUniformDataF(fragment,program->geometry,0,4,geometry)<0) return false;
+    if (sceGxmSetUniformDataF(fragment,program->controls,0,4,controls)<0) return false;
     sceGxmSetFragmentTexture(_vita2d_context,0,&input);
     sceGxmSetFragmentTexture(_vita2d_context,1,&palette_texture->gxm_tex);
     sceGxmSetVertexStream(_vita2d_context,0,quad);

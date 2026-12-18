@@ -3,6 +3,7 @@
 #include "media.h"
 #include "touch_input.h"
 #include "frameskip.h"
+#include "auto_resume.h"
 #ifdef GPSP_WIDESCREEN
 extern "C" {
 void m3_display_init();
@@ -10,6 +11,7 @@ void m3_display_fini();
 bool m3_display_draw(const vita2d_texture*,float,float,float,unsigned,bool,unsigned);
 void gpsp_frontend_skip_frame(int skip);
 extern unsigned gpsp_frontend_native_us,gpsp_frontend_audio_us;
+unsigned m3_gxm_failures();
 }
 #endif
 #include "quick_menu.h"
@@ -80,6 +82,7 @@ bool fast_audio_live=false,fast_audio_failed=false;
 front::PresentationClock presentation_clock;
 front::AchievedSpeed achieved_speed;
 front::FastFrameskip fast_frameskip;
+front::AutoResumeClock resume_clock;
 bool render_guest_frame=true;
 std::uint64_t core_rendered=0,core_skipped=0;
 bool previous_menu_open=false;
@@ -104,6 +107,20 @@ unsigned measured_frames, wide_frame_clock;
 #endif
 gpsp_audio::AudioOutput audio;
 std::uint64_t last_audio_production, worst_production_gap, late_frames, pacing_rebases;
+struct DrawPoolStats {
+    unsigned capacity=0,remaining=0,peak=0,editor_peak=0,editor_draw_peak=0,transition_peak=0,editor_frames=0;
+    void log(char* output,std::size_t size) const {
+        std::snprintf(output,size,"drawing_pool capacity=%u remaining=%u peak=%u editor_peak=%u editor_draw_peak=%u transition_peak=%u editor_frames=%u failures=%u\n",
+            capacity,remaining,peak,editor_peak,editor_draw_peak,transition_peak,editor_frames,
+#ifdef GPSP_WIDESCREEN
+            m3_gxm_failures()
+#else
+            0u
+#endif
+        );
+    }
+} draw_pool;
+std::uint64_t next_pool_log=0;
 bool audio_this_frame;
 std::uint8_t* battery;
 std::array<std::uint8_t, save_size> saved;
@@ -175,6 +192,7 @@ struct Storage {
     std::atomic<bool> busy{false}, stopping{false};
     bool save_pending = false;
     std::atomic<unsigned> save_us{0}, log_us{0};
+    std::atomic<bool> automatic_enabled{true};
     persistence::Job job;
     bool job_ready=false;
     SceUID thread = -1, signal = -1;
@@ -203,7 +221,17 @@ struct Storage {
                 }
                 self.log_us.store(sceKernelGetProcessTimeWide() - start, std::memory_order_relaxed);
             }
-            if (self.job_ready) self.job.run();
+            if (self.job_ready) {
+                self.job.run();
+                if (self.job.automatic) {
+                    if (auto* file=std::fopen(log_path,"a")) {
+                        std::fprintf(file,"auto-resume action=%s success=%u serialize_us=%u pack_us=%u io_us=%u bytes=%u\n",
+                            self.job.action==quick::Action::save?"checkpoint":"validate",unsigned(self.job.success),
+                            self.job.serialize_us,self.job.pack_us,self.job.io_us,unsigned(self.job.state.size()));
+                        std::fclose(file);
+                    }
+                }
+            }
             self.busy.store(false, std::memory_order_release);
             if (self.stopping.load(std::memory_order_acquire)) break;
         }
@@ -296,10 +324,11 @@ void present() {
     const float game_scale = fit_display ? std::min(960.f / w, 544.f / height) : 3.f;
     const float preview_scale=std::min(490.f/w,300.f/height);
     const float layout=menu.integrated();
-    const float scale=game_scale+(preview_scale-game_scale)*layout;
+    const float editor=menu.editor_blend();
+    const float scale=(game_scale+(preview_scale-game_scale)*layout)*(1-editor)+game_scale*.625f*editor;
     const float center=480-184*menu.slide();
-    const float left=center+(273-center)*layout-w*scale/2;
-    const float top=272+(270-272)*layout-height*scale/2;
+    const float left=(center+(273-center)*layout)*(1-editor)+324*editor-w*scale/2;
+    const float top=(272+(270-272)*layout)*(1-editor)+266*editor-height*scale/2;
     const auto draw_start = sceKernelGetProcessTimeWide();
 
     vita2d_start_drawing();
@@ -318,7 +347,19 @@ void present() {
         vita2d_draw_rectangle(left+w*scale-border,top,border,height*scale,RGBA8(0,0,0,255));
     }
     menu.draw_preview(true,left,top,w*scale,height*scale);
+    const auto before_menu=vita2d_pool_free_space();
     menu.draw();
+    menu.draw_feedback();
+    menu.draw_auto_save();
+    draw_pool.remaining=vita2d_pool_free_space();
+    const auto used=draw_pool.capacity>draw_pool.remaining?draw_pool.capacity-draw_pool.remaining:0;
+    draw_pool.peak=std::max(draw_pool.peak,used);
+    if (menu.editor_blend()>.001f) {
+        ++draw_pool.editor_frames;
+        draw_pool.editor_peak=std::max(draw_pool.editor_peak,used);
+        draw_pool.editor_draw_peak=std::max(draw_pool.editor_draw_peak,before_menu-draw_pool.remaining);
+        if (menu.editor_transitioning()) draw_pool.transition_peak=std::max(draw_pool.transition_peak,used);
+    }
     menu.draw_fps(current_fps);
     menu.draw_speed();
     vita2d_end_drawing();
@@ -435,6 +476,9 @@ void audio_sample(std::int16_t left, std::int16_t right) {
 }
 
 void apply_settings() {
+    resume_clock.set_interval(menu.settings.auto_interval);
+    storage.automatic_enabled.store(menu.settings.auto_resume!=0,std::memory_order_release);
+    if (!menu.settings.auto_resume) resume_clock.reset();
     fit_display=menu.settings.fullscreen;
     const unsigned volume=menu.settings.mute?0:menu.settings.volume;
     audio.set_volume(fast_forward?volume*menu.settings.fast_volume/100:volume);
@@ -446,6 +490,40 @@ void apply_settings() {
 #ifdef GPSP_WIDESCREEN
     if (wide_texture) vita2d_texture_set_filters(wide_texture,filter,filter);
 #endif
+}
+
+void frontend_shortcut(front::Shortcut action) {
+    using A=front::Shortcut;
+    bool changed=false;
+    switch (action) {
+    case A::none: return;
+    case A::menu: menu.open_page(quick::Page::home); break;
+    case A::fast_forward: set_fast_forward(!fast_forward); menu.notify(fast_forward?"Fast-forward On":"Normal speed"); break;
+    case A::fast_speed: {
+        menu.settings.fast_speed=2+(menu.settings.fast_speed-1)%4;
+        if (fast_forward) speed_changed=true;
+        changed=true;
+        char value[48]; std::snprintf(value,sizeof value,"Fast-forward limit: %ux",unsigned(menu.settings.fast_speed));
+        menu.notify(value); break;
+    }
+    case A::widescreen: menu.settings.enhanced^=1; changed=true; menu.notify(menu.settings.enhanced?"Enhanced display":"Normal display"); break;
+    case A::scale: menu.settings.fullscreen^=1; changed=true; menu.notify("Screen Scale Changed"); break;
+    case A::shader: menu.settings.shader=(menu.settings.shader+1)%8; changed=true; menu.notify("Shader Changed"); break;
+    case A::color: menu.settings.gba_color^=1; changed=true; menu.notify(menu.settings.gba_color?"GBA Color Correction On":"GBA Color Correction Off"); break;
+    case A::audio: menu.settings.mute^=1; changed=true; menu.notify(menu.settings.mute?"Audio Muted":"Audio Unmuted"); break;
+    case A::save_menu: menu.open_page(quick::Page::save); break;
+    case A::load_menu: menu.open_page(quick::Page::load); break;
+    case A::quick_save:
+        if (storage.thread<0 || storage.busy.load(std::memory_order_acquire) || storage.job_ready)
+            menu.notify("Storage busy - try again");
+        else { menu_action=quick::Action::quick_save; menu.notify("Saving Quick State..."); }
+        break;
+    case A::quick_load: menu.confirm_quick_load(); break;
+    case A::fps: menu.settings.fps^=1; changed=true; menu.notify(menu.settings.fps?"FPS Display On":"FPS Display Off"); break;
+    default: return;
+    }
+    if (changed) { menu.dirty=true; apply_settings(); }
+    if (menu.open) { set_fast_forward(false); front::reset_touch(); suppress_input=true; buttons=0; }
 }
 
 void poll_input() {
@@ -463,12 +541,14 @@ void poll_input() {
     if (toggle) {
         menu.toggle(); menu.cancel_touch(); front::reset_touch(); suppress_input=true; return;
     }
-    const auto touch=front::poll_touch(sceKernelGetProcessTimeWide());
-    if (!menu.settings.touchscreen) { front::reset_touch(); menu.cancel_touch(); }
+    const auto touch_now=sceKernelGetProcessTimeWide();
+    const auto touch=front::poll_touch(touch_now);
+    if (!menu.settings.touchscreen) menu.cancel_touch();
     if (menu.open || menu.position>0 || menu_audio) {
         if (!suppress_input) {
             const auto before=menu.settings;
-            const auto action=menu.input(pressed);
+            const bool capturing=menu.capture_buttons(pad.buttons);
+            const auto action=capturing?quick::Action::none:menu.input(pressed);
             if (action!=quick::Action::none && menu_action==quick::Action::none) menu_action=action;
             if (pressed) {
                 front::reset_touch(); menu.cancel_touch();
@@ -482,10 +562,13 @@ void poll_input() {
         menu.scroll_input(suppress_input?0:pad.buttons,suppress_input?0:int(pad.ly)-128);
         return;
     }
-    if (menu.settings.touchscreen && menu.settings.touch_shortcuts && touch.double_side) {
-        if (touch.double_side<0) { ++touch_left_gestures; set_fast_forward(!fast_forward); }
-        else { ++touch_right_gestures; menu.toggle(); set_fast_forward(false); front::reset_touch(); suppress_input=true; }
-        return;
+    if (menu.settings.touch_shortcuts) {
+        const auto shortcut=front::gameplay_shortcut(touch,menu.settings.touch,touch_now);
+        if (shortcut.action!=front::Shortcut::none) {
+            if (shortcut.zone==0) ++touch_left_gestures; else ++touch_right_gestures;
+            frontend_shortcut(shortcut.action);
+            return;
+        }
     }
     if (suppress_input) {
         if (!pad.buttons && std::abs(int(pad.lx)-128)<menu.settings.deadzone &&
@@ -497,16 +580,17 @@ void poll_input() {
         (pad.rx < 40 || pad.rx > 216);
     static bool right_held=false;
     if ((pressed&mapped(10)) || (right_shortcut&&!right_held&&(pad.rx<40)==(menu.settings.shortcuts==1))) {
-        menu.settings.enhanced^=1; menu.dirty=true; apply_settings();
+        frontend_shortcut(front::Shortcut::widescreen);
     }
     if ((pressed&mapped(11)) || (right_shortcut&&!right_held&&(pad.rx>216)==(menu.settings.shortcuts==1))) {
-        menu.settings.fullscreen^=1; menu.dirty=true; apply_settings();
+        frontend_shortcut(front::Shortcut::scale);
     }
     right_held=right_shortcut;
     constexpr unsigned ids[]{RETRO_DEVICE_ID_JOYPAD_A,RETRO_DEVICE_ID_JOYPAD_B,
         RETRO_DEVICE_ID_JOYPAD_START,RETRO_DEVICE_ID_JOYPAD_SELECT,RETRO_DEVICE_ID_JOYPAD_UP,
         RETRO_DEVICE_ID_JOYPAD_DOWN,RETRO_DEVICE_ID_JOYPAD_LEFT,RETRO_DEVICE_ID_JOYPAD_RIGHT,
         RETRO_DEVICE_ID_JOYPAD_L,RETRO_DEVICE_ID_JOYPAD_R};
+    // Every matching action fires, including when a frontend shortcut shares it.
     for (unsigned i=0;i<10;++i) if (physical&mapped(i)) buttons|=1u<<ids[i];
     if (menu.settings.analog) {
         const int deadzone=menu.settings.deadzone;
@@ -536,6 +620,7 @@ int power_event(int, int, int flags, void*) {
 }
 
 void reset_after_load() {
+    resume_clock.reset();
     set_fast_forward(false);
     front::reset_touch(); menu.cancel_touch();
     fast_frameskip.reset();
@@ -549,9 +634,7 @@ void reset_after_load() {
 #endif
 }
 
-void update_slot(unsigned i) {
-    const auto& slot=storage.job.slots[i];
-    auto& ui=menu.slots[i];
+void update_thumbnail(quick::Slot& ui,const persistence::Slot& slot) {
     ui.occupied=slot.present;
     ui.time=slot.time;
     if (rendered) vita2d_wait_rendering_done();
@@ -565,27 +648,41 @@ void update_slot(unsigned i) {
     for (unsigned y=0;y<40;++y) std::memcpy(pixels+y*stride,slot.picture.data()+y*60,120);
 }
 
-void service_menu_storage(bool scan) {
+void update_slot(unsigned i) { update_thumbnail(menu.slots[i],storage.job.slots[i]); }
+
+bool restore_checkpoint(const std::vector<std::uint8_t>& state) {
+    std::vector<std::uint8_t> rollback(retro_serialize_size());
+    if (!retro_serialize(rollback.data(),rollback.size()) ||
+        !persistence::matching_state_layout(state,rollback)) return false;
+    std::array<std::uint8_t,save_size> flash;
+    std::memcpy(flash.data(),battery,flash.size());
+    const bool ok=retro_unserialize(state.data(),state.size());
+    if (!ok && !retro_unserialize(rollback.data(),rollback.size())) retro_reset();
+    std::memcpy(battery,flash.data(),flash.size());
+    reset_after_load();
+    return ok;
+}
+
+void complete_storage_job() {
     if (storage.busy.load(std::memory_order_acquire)) return;
     auto& job=storage.job;
     if (storage.job_ready) {
+        if (job.automatic) {
+            if (job.action==quick::Action::save) {
+                resume_clock.completed(job.success);
+                menu.auto_save_finished(job.success);
+            }
+            storage.job_ready=false;
+            return;
+        }
         if (job.scan) for (unsigned i=0;i<menu.slots.size();++i) update_slot(i);
         if (job.action!=quick::Action::none) {
             if (job.action==quick::Action::load && job.success) {
-                std::vector<std::uint8_t> rollback(retro_serialize_size());
-                const bool compatible=retro_serialize(rollback.data(),rollback.size()) &&
-                    persistence::matching_state_layout(job.state,rollback);
-                if (compatible) {
-                    std::array<std::uint8_t,save_size> flash;
-                    std::memcpy(flash.data(),battery,flash.size());
-                    job.success=retro_unserialize(job.state.data(),job.state.size());
-                    if (!job.success && !retro_unserialize(rollback.data(),rollback.size())) retro_reset();
-                    std::memcpy(battery,flash.data(),flash.size());
-                    reset_after_load();
-                } else job.success=false;
+                job.success=restore_checkpoint(job.state);
                 if (job.success) menu.open=false;
             }
-            if (job.success) update_slot(job.slot);
+            if (job.success && !job.quick) update_slot(job.slot);
+            if (job.quick) menu.notify(job.success?(job.action==quick::Action::save?"Quick Saved":"Quick Loaded"):"Quick State Failed");
             menu.status=job.success ? "Complete" : "Could not complete the state operation";
         }
         if (job.write_settings && !job.settings_saved) {
@@ -594,7 +691,12 @@ void service_menu_storage(bool scan) {
         storage.job_ready=false;
         menu.busy=false;
     }
+}
 
+void service_menu_storage(bool scan) {
+    if (storage.busy.load(std::memory_order_acquire)) return;
+    complete_storage_job();
+    auto& job=storage.job;
     const auto action=menu_action;
     if (!scan) menu_action=quick::Action::none;
     if (action==quick::Action::exit) { quit=true; return; }
@@ -615,20 +717,24 @@ void service_menu_storage(bool scan) {
     menu_save_pending=false;
     if (!scan && action==quick::Action::none && !menu.dirty && !save_flash) return;
     job.scan=scan;
-    job.action=action;
+    job.automatic=false;
+    job.quick=action==quick::Action::quick_save || action==quick::Action::quick_load;
+    job.action=action==quick::Action::quick_save?quick::Action::save:
+               action==quick::Action::quick_load?quick::Action::load:action;
     if (action!=quick::Action::none) menu.status=nullptr;
     job.slot=menu.slot;
     job.success=false;
     job.write_settings=menu.dirty;
     job.settings=menu.settings;
     menu.dirty=false;
-    if (action==quick::Action::save) {
+    if (job.action==quick::Action::save) {
         if (!last_texture || !retro_serialize(job.state.data(),job.state.size())) {
             menu.status="No gameplay frame available";
+            if (job.quick) menu.notify("Quick Save Unavailable");
             menu.dirty|=job.write_settings;
             return;
         }
-        vita2d_wait_rendering_done();
+        if (!job.quick) vita2d_wait_rendering_done();
         const auto* pixels=static_cast<const std::uint8_t*>(vita2d_texture_get_datap(last_texture));
         const auto stride=vita2d_texture_get_stride(last_texture);
         const auto offset=(last_width-width)/2;
@@ -639,12 +745,47 @@ void service_menu_storage(bool scan) {
     if (save_flash) std::memcpy(storage.snapshot.data(),battery,save_size);
     storage.log[0]=0;
     storage.job_ready=true;
-    menu.busy=scan || action!=quick::Action::none;
+    menu.busy=scan || (action!=quick::Action::none && action!=quick::Action::quick_save);
     storage.submit();
 }
 
-void persist_on_pause_or_exit() {
+bool request_auto_checkpoint() {
+    if (!menu.settings.auto_resume || !resume_clock.progress || !last_texture || storage.thread<0 ||
+        storage.busy.load(std::memory_order_acquire) || storage.job_ready) return false;
+    auto& job=storage.job;
+    job.automatic=true;
+    job.quick=false;
+    job.automatic_enabled=&storage.automatic_enabled;
+    job.action=quick::Action::save;
+    job.scan=job.write_settings=job.success=false;
+    const auto start=sceKernelGetProcessTimeWide();
+    menu.auto_save_started();
+    const bool ok=retro_serialize(job.state.data(),job.state.size());
+    job.serialize_us=sceKernelGetProcessTimeWide()-start;
+    resume_clock.attempted();
+    if (!ok) { menu.auto_save_finished(false); return false; }
+    // GPU only reads these texture pixels; thumbnail copying needs no GPU fence.
+    const auto* pixels=static_cast<const std::uint8_t*>(vita2d_texture_get_datap(last_texture));
+    const auto stride=vita2d_texture_get_stride(last_texture);
+    const auto offset=(last_width-width)/2;
+    for (unsigned y=0;y<40;++y) for (unsigned x=0;x<60;++x)
+        std::memcpy(&job.picture[y*60+x],pixels+y*4*stride+(offset+x*4)*2,2);
+    std::memcpy(job.battery.data(),battery,save_size);
+    std::memcpy(storage.snapshot.data(),battery,save_size);
+    storage.save_pending=true;
+    storage.log[0]=0;
+    storage.job_ready=true;
+    storage.submit();
+    return true;
+}
+
+void persist_on_pause_or_exit(bool checkpoint=true) {
     storage.drain();
+    complete_storage_job();
+    if (checkpoint && request_auto_checkpoint()) {
+        storage.drain();
+        complete_storage_job();
+    }
     flush_save(battery);
     if (menu.dirty) {
         persistence::Job settings;
@@ -653,6 +794,72 @@ void persist_on_pause_or_exit() {
         settings.run();
         if (settings.settings_saved) menu.dirty=false;
         else vita::startup_checkpoint("settings write failed");
+    }
+}
+
+void startup_resume() {
+    if (!menu.settings.auto_resume || storage.thread<0) return;
+    SceCtrlData pad{};
+    sceCtrlPeekBufferPositive(0,&pad,1);
+    // Fixed physical L bypasses all automatic restoration, including Ask mode.
+    if (pad.buttons&SCE_CTRL_LTRIGGER) {
+        intro_skip_held=true;
+        vita::startup_checkpoint("auto-resume bypassed (L held)");
+        return;
+    }
+    auto& job=storage.job;
+    job.automatic=true;
+    job.quick=false;
+    job.action=quick::Action::load;
+    job.scan=job.write_settings=false;
+    std::memcpy(job.battery.data(),battery,save_size);
+    storage.save_pending=false;
+    storage.log[0]=0;
+    storage.job_ready=true;
+    storage.submit(); storage.drain();
+    storage.job_ready=false;
+    if (!job.success) return;
+    bool resume=menu.settings.auto_resume==2;
+    if (!resume) {
+        update_thumbnail(menu.resume_slot,job.resume);
+        audio.close(true);
+        media::start_menu_audio();
+        menu.show_resume();
+        unsigned held=pad.buttons;
+        bool release_gate=held!=0;
+        while (menu.showing_resume()) {
+            sceKernelCheckCallback();
+            if (pause_changed) {
+                pause_changed=false;
+                if (paused) media::suspend_menu_audio();
+                else media::start_menu_audio();
+                release_gate=true;
+            }
+            if (paused) { sceKernelDelayThreadCB(10000); continue; }
+            const auto now=sceKernelGetProcessTimeWide();
+            menu.animate(now);
+            sceCtrlPeekBufferPositive(0,&pad,1);
+            const auto pressed=release_gate?0:pad.buttons&~held;
+            held=pad.buttons;
+            if (!held) release_gate=false;
+            auto action=menu.input(pressed);
+            const auto touch=menu.touch(front::poll_touch(now));
+            if (touch!=quick::Action::none) action=touch;
+            if (action==quick::Action::resume) resume=true;
+            media::update_menu_audio(menu.settings,true,menu.take_sound());
+            if (rendered) vita2d_wait_rendering_done();
+            present();
+            sceKernelDelayThreadCB(16667);
+        }
+        media::stop_menu_audio();
+        audio.open(audio_rate);
+        suppress_input=true;
+        previous_pad=pad.buttons;
+        front::reset_touch();
+    }
+    if (resume) {
+        const bool ok=restore_checkpoint(job.state);
+        vita::startup_checkpoint(ok?"auto-resume restored (battery preserved)":"auto-resume restore failed; normal boot");
     }
 }
 
@@ -667,6 +874,7 @@ void play() {
     const auto callback = sceKernelCreateCallback("gpSP power", 0, power_event, nullptr);
     const int power_slot = callback < 0 ? callback : scePowerRegisterCallback(callback);
     if (power_slot < 0) std::fprintf(stderr, "power callback registration failed: %08x\n", unsigned(power_slot));
+    startup_resume();
     front::SpeedClock schedule;
     schedule.reset(sceKernelGetProcessTimeWide(),1);
     auto& deadline=schedule.deadline;
@@ -702,7 +910,7 @@ void play() {
             front::reset_touch(); menu.cancel_touch();
             fast_frameskip.reset();
             pause_changed = false;
-            persist_on_pause_or_exit();
+            persist_on_pause_or_exit(paused);
             if (paused) {
                 if (menu_audio) media::suspend_menu_audio();
                 else audio.pause();
@@ -712,6 +920,7 @@ void play() {
                 audio.open(audio_rate);
             }
             deadline = log_start = save_time = sceKernelGetProcessTimeWide();
+            resume_clock.sample(deadline,false,menu.settings.auto_resume!=0);
             batch_start = translated_frames;
             frames = 0;
             fractional = 0;
@@ -721,6 +930,7 @@ void play() {
         if (paused) { sceKernelDelayThreadCB(10000); continue; }
         const auto ui_start=sceKernelGetProcessTimeWide();
         poll_input();
+        resume_clock.sample(ui_start,!menu.open && menu.position<=0 && !menu_audio,menu.settings.auto_resume!=0);
         if (menu.open!=previous_menu_open) {
             previous_menu_open=menu.open;
             set_fast_forward(false);
@@ -768,6 +978,12 @@ void play() {
             if (rendered) vita2d_wait_rendering_done();
             present();
             const auto spent=sceKernelGetProcessTimeWide()-ui_start;
+            if (ui_start>=next_pool_log && storage.thread>=0 && !storage.busy.load(std::memory_order_acquire) && !storage.job_ready) {
+                draw_pool.log(storage.log.data(),storage.log.size());
+                storage.save_pending=false;
+                storage.submit();
+                next_pool_log=ui_start+2000000;
+            }
             if (spent<16667) sceKernelDelayThreadCB(16667-spent);
             continue;
         }
@@ -818,6 +1034,7 @@ void play() {
         const auto end = sceKernelGetProcessTimeWide();
         cost.audio = end - audio_start;
         cost.total = end - frame_start;
+        resume_clock.frame(cost.total,previous_wake_late);
         if (fast_forward) fast_frameskip.observe(end,render_guest_frame,cost.total,schedule.speed);
         cost.cpu = (audio_start - frame_start) - cost.wait - cost.upload - cost.draw - cost.present;
 #ifdef GPSP_WIDESCREEN
@@ -848,6 +1065,7 @@ void play() {
         if (cost.total + cost.wake_late > longest.total + longest.wake_late) longest = cost;
         ++frames;
         const auto now = sceKernelGetProcessTimeWide();
+        if (!fast_forward && resume_clock.due()) request_auto_checkpoint();
         if (storage.thread >= 0 && !storage.busy.load(std::memory_order_acquire) && !storage.job_ready) {
             storage.log[0] = 0;
             storage.save_pending = false;
@@ -912,6 +1130,7 @@ void play() {
                     std::fprintf(output, "storage last_save_us=%u last_log_us=%u main_service_max_us=%u\n",
                                  storage.save_us.load(std::memory_order_relaxed),
                                  storage.log_us.load(std::memory_order_relaxed), longest_service_us);
+                    char pool_info[256]; draw_pool.log(pool_info,sizeof pool_info); std::fputs(pool_info,output);
                     std::fclose(output);
                     longest_service_us = 0;
                     longest = {};
@@ -951,6 +1170,7 @@ void play() {
     storage.stop();
     if (rendered) vita2d_wait_rendering_done();
     for (auto& slot : menu.slots) if (slot.thumbnail) vita2d_free_texture(slot.thumbnail);
+    if (menu.resume_slot.thumbnail) vita2d_free_texture(menu.resume_slot.thumbnail);
     menu.shutdown();
     if (power_slot >= 0) scePowerUnregisterCallback(callback);
     if (callback >= 0) sceKernelDeleteCallback(callback);
@@ -993,15 +1213,17 @@ extern "C" int __wrap_sceKernelSyncVMDomain(SceUID block, void* address, SceSize
 int main() {
     vita::start_log(log_path);
     if (!validate(rom, 32 * 1024 * 1024, persistence::rom_crc) || !validate(bios, 16384, persistence::bios_crc)) return 1;
-    graphics_ready = vita2d_init_advanced(64 * 1024) == 1;
+    graphics_ready = vita2d_init_advanced(1024 * 1024) == 1;
     if (!graphics_ready) {
         vita::startup_checkpoint("startup failed: GXM");
         return 1;
     }
+    draw_pool.capacity=draw_pool.remaining=vita2d_pool_free_space();
+    std::fprintf(stderr,"drawing pool allocated=%u requested=%u\n",draw_pool.capacity,1024u*1024);
     vita2d_set_clear_color(0xff000000u);
     vita2d_set_vblank_wait(0);
     sceCtrlSetSamplingMode(SCE_CTRL_MODE_ANALOG);
-    persistence::load_settings(menu.settings);
+    persistence::load_settings(menu.settings,&menu.dirty);
     // Finish firmware playback and close its decoder before gpSP opens the VM domain.
     intro_skip_held=menu.settings.startup_intro && media::play_intro();
 #ifdef GPSP_WIDESCREEN

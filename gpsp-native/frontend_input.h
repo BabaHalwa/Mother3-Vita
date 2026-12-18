@@ -8,6 +8,7 @@ namespace front {
 struct Point { float x=0,y=0; };
 struct TouchEvent {
     Point point;
+    unsigned contacts=0,finger=0;
     bool pressed=false, held=false, released=false, moved=false, tap=false, cancelled=false;
     int double_side=0;
 };

@@ -10,11 +10,14 @@
 
 namespace quick {
 namespace {
+vita2d_texture* create_icon_cache();
+vita2d_texture* icon_cache=nullptr;
 constexpr auto deep=RGBA8(80,21,32,255), burgundy=RGBA8(121,28,48,255);
 constexpr auto berry=RGBA8(173,53,71,255), cream=RGBA8(255,237,204,255);
 constexpr auto rose=RGBA8(234,190,176,255), sunflower=RGBA8(232,188,70,255);
 constexpr auto shadow=RGBA8(50,14,23,255);
-constexpr const char* titles[]{"Quick menu","Save State","Load State","Display","Controls","Audio","System","Button mappings","Confirm","Credits"};
+constexpr const char* titles[]{"Quick menu","Save State","Load State","Display","Controls","Audio","System","Button mappings","Confirm","Credits","Touchscreen Shortcuts"};
+constexpr const char* intervals[]{"30 seconds","1 min","2 min","3 min","4 min","5 min","10 min"};
 constexpr const char* shaders[]{"Off","LCD3x","zFast LCD","Sharp Bilinear","Scale2x","xBR 2x Fast","Bicubic","CRT Easymode"};
 struct CreditLine { const char* text; bool heading=false; };
 constexpr CreditLine credits[]{
@@ -47,17 +50,21 @@ float page_blend(float phase,bool back) { return back?phase*phase*phase:entering
 }
 
 bool Settings::valid() const {
-    unsigned used=0;
     for (auto key : mapping) {
-        if (key>=physical.size() || (used & (1u<<key))) return false;
-        used |= 1u<<key;
+        if (key>=physical.size()) return false;
     }
     return enhanced<=1 && fullscreen<=1 && linear<=1 && borders<=1 && analog<=1 &&
         deadzone>=16 && deadzone<=112 && shortcuts<=2 && volume<=100 && mute<=1 && fps<=1 && diagnostics<=1 &&
         menu_style<=1 && motion<=2 && startup_intro<=1 && menu_music<=1 && menu_effects<=1 &&
         music_volume<=100 && effects_volume<=100 && shader<8 && gba_color<=1 && shader_intensity<=100 &&
         touchscreen<=1 && touch_shortcuts<=1 && fast_speed>=2 && fast_speed<=5 &&
-        fast_audio<=1 && fast_volume<=100 && fast_frameskip<=2;
+        fast_audio<=1 && fast_volume<=100 && fast_frameskip<=2 && auto_resume<=2 && auto_interval<7 && touch.valid() && auto_notifications<=1;
+}
+bool Settings::repair_touch() {
+    bool changed=touch.repair();
+    if (auto_interval>=7) { auto_interval=5; changed=true; }
+    if (auto_notifications>1) { auto_notifications=1; changed=true; }
+    return changed;
 }
 
 unsigned ChordInput::update(unsigned raw, bool& toggle) {
@@ -113,23 +120,52 @@ bool Menu::init() {
         return RGBA8(255,255,255,unsigned(255*std::clamp(10.f-std::sqrt(a*a+b*b),0.f,1.f)));
     });
     style.to=style.from=settings.menu_style==0;
+    icons=create_icon_cache();
     return true;
 }
 
 void Menu::shutdown() {
-    for (auto* texture : {atlas,gradient,card}) if (texture) vita2d_free_texture(texture);
-    atlas=gradient=card=nullptr;
+    if (icon_cache==icons) icon_cache=nullptr;
+    for (auto* texture : {atlas,gradient,card,icons}) if (texture) vita2d_free_texture(texture);
+    atlas=gradient=card=icons=nullptr;
 }
 
 void Menu::toggle() {
     if (!atlas || busy) return;
+    if (open && page==Page::confirm && mapping_dialog!=MappingDialog::none)
+        finish_mapping(false);
     open=!open;
+    test_gestures.reset();
     sound=open?Sound::pause:Sound::cancel;
 }
 Sound Menu::take_sound() {
     const auto event=sound;
     sound=Sound::none;
     return event;
+}
+
+void Menu::show_resume() {
+    if (!atlas) return;
+    resume_prompt=true;
+    resume_choice=0;
+    sound=Sound::pause;
+}
+bool Menu::showing_resume() const { return resume_prompt || resume_animation.value(last)>.001f; }
+void Menu::draw_resume() const {
+    const float a=resume_animation.value(last),y=12*(1-a);
+    vita2d_draw_rectangle(0,0,960,544,opacity(deep,a*.75f));
+    draw_card(269,115+y,430,332,opacity(shadow,a));
+    draw_card(265,110+y,430,332,opacity(cream,a));
+    text(compact,285,145+y,opacity(deep,a),"Continue where you left off?");
+    if (resume_slot.thumbnail)
+        vita2d_draw_texture_tint_scale(resume_slot.thumbnail,390,169+y,3,3,opacity(0xffffffffu,a));
+    char stamp[48]="Checkpoint time unavailable";
+    const auto when=static_cast<std::time_t>(resume_slot.time);
+    if (const auto* tm=std::localtime(&when)) std::strftime(stamp,sizeof stamp,"%Y-%m-%d  %H:%M",tm);
+    text(metadata,363,314+y,opacity(burgundy,a),stamp);
+    draw_card(285,326+y+resume_choice*48,390,42,opacity(burgundy,a));
+    text(label,305,355+y,opacity(resume_choice?deep:cream,a),"Continue");
+    text(label,305,403+y,opacity(resume_choice?cream:deep,a),"Start Normally");
 }
 
 void Menu::scroll_input(unsigned held,int stick) {
@@ -163,11 +199,15 @@ unsigned Menu::duration(unsigned full) const {
 }
 
 void Menu::animate(std::uint64_t now) {
+    validate_editor();
     const unsigned time=duration(open?240000:200000);
     const float dt=last && time ? std::min(1.f,float(now-last)/time) : 0;
     const float seconds=last?std::min(.1f,float(now-last)/1000000):0;
     position=time?std::clamp(position+(open?dt:-dt),0.f,1.f):float(open);
     last=now;
+    save_notice.tick(last,settings.auto_resume && settings.auto_notifications);
+    resume_animation.set(resume_prompt?1.f:0.f,last,duration(180000));
+    editor_animation.set(page==Page::touch?1.f:0.f,last,duration(180000));
     style.set(settings.menu_style==0,last,duration(180000));
     selection.set(float(row),last,duration(90000));
     lift.set(float(row),last,duration(120000));
@@ -179,10 +219,11 @@ void Menu::animate(std::uint64_t now) {
         page==Page::controls && row==5 ? settings.touchscreen :
         page==Page::controls && row==6 ? settings.touch_shortcuts :
         page==Page::system && row==2 ? settings.fps :
-        page==Page::system && row==3 ? settings.diagnostics : page==Page::system && row==4 && settings.startup_intro;
+        page==Page::system && row==3 ? settings.diagnostics :
+        page==Page::system && row==10 ? settings.auto_notifications : page==Page::system && row==4 && settings.startup_intro;
     const bool same_switch=switch_page==page && switch_row==row;
     switch_fill.set(enabled,last,same_switch?duration(140000):0);
-    const float level=page==Page::display?settings.shader_intensity/100.f:
+    const float level=page==Page::system?settings.auto_interval/6.f:page==Page::display?settings.shader_intensity/100.f:
         page==Page::controls?(settings.deadzone-16)/96.f:
         (row==2?settings.music_volume:row==4?settings.effects_volume:row==6?settings.fast_volume:
          settings.mute?0:settings.volume)/100.f;
@@ -205,6 +246,7 @@ void Menu::animate(std::uint64_t now) {
 }
 
 void Menu::go(Page next, bool back) {
+    validate_editor();
     cancel_touch();
     const bool modal=next==Page::confirm || page==Page::confirm;
     const auto time=duration(modal?150000:back?160000:180000);
@@ -219,6 +261,14 @@ void Menu::go(Page next, bool back) {
     page_start=last;
     page_duration=time;
     page=next;
+    if (next==Page::touch) {
+        editor_zone=0; editor_gesture=1; editor_section=0; editor_testing=false;
+        old_layout=settings.touch.layout; layout_animation.from=layout_animation.to=1;
+        editor_action=unsigned(settings.touch.bindings[settings.touch.layout][0].dual);
+        icon_selection.set(editor_action%7,last,0);
+        icon_row.set(editor_action/7,last,0);
+        test_gestures.reset();
+    }
     if (next==Page::credits) credits_y=scroll_speed=scroll_target=0;
     row=next==Page::confirm?1:return_row;
     selection.set(row,last,0);
@@ -231,7 +281,8 @@ unsigned Menu::rows(Page shown) {
     case Page::home: return 9;
     case Page::save: case Page::load: return 5;
     case Page::controls: case Page::audio: return 7;
-    case Page::system: return 8;
+    case Page::system: return 11;
+    case Page::touch: return 0;
     case Page::display: return 9;
     case Page::confirm: return 2;
     case Page::mapping: return 12;
@@ -240,12 +291,79 @@ unsigned Menu::rows(Page shown) {
     return 0;
 }
 
+unsigned Menu::shared_actions(unsigned action) const {
+    unsigned mask=0;
+    for (unsigned i=0;i<settings.mapping.size();++i)
+        if (i!=action && settings.mapping[i]==settings.mapping[action]) mask|=1u<<i;
+    return mask;
+}
+
+void Menu::finish_mapping(bool assign) {
+    if (assign) {
+        settings.mapping[confirmation_row]=pending_button;
+        dirty=true;
+    }
+    sound=assign?Sound::confirm:Sound::cancel;
+    go(previous,true);
+    row=confirmation_row;
+    selection.set(row,last,0);
+    lift.set(row,last,0);
+}
+
+bool Menu::capture_buttons(unsigned raw) {
+    if (!open || busy || page!=Page::confirm || mapping_dialog!=MappingDialog::capture) return false;
+    if (!capture_armed) {
+        if (!raw) capture_armed=true;
+        return true;
+    }
+    if (!raw) return true;
+    // Reject simultaneous buttons and require another full release before retry.
+    capture_armed=false;
+    if (raw&(raw-1)) return true;
+    const auto found=std::find(physical.begin(),physical.end(),raw);
+    if (found==physical.end()) return true;
+    pending_button=unsigned(found-physical.begin());
+    bool conflict=false;
+    for (unsigned i=0;i<settings.mapping.size();++i)
+        conflict|=i!=confirmation_row && settings.mapping[i]==pending_button;
+    if (conflict) {
+        mapping_dialog=MappingDialog::conflict;
+        row=1;
+        selection.set(row,last,0);
+        sound=Sound::confirm;
+    } else finish_mapping(true);
+    return true;
+}
+
 Action Menu::input(unsigned pressed) {
+    validate_editor();
+    if (resume_prompt) {
+        if (pressed&(SCE_CTRL_UP|SCE_CTRL_DOWN)) {
+            resume_choice^=1;
+            sound=Sound::navigate;
+        }
+        if (pressed&(SCE_CTRL_CROSS|SCE_CTRL_CIRCLE)) {
+            const bool normal=resume_choice || (pressed&SCE_CTRL_CIRCLE);
+            resume_prompt=false;
+            sound=normal?Sound::cancel:Sound::confirm;
+            return normal?Action::start_normally:Action::resume;
+        }
+        return Action::none;
+    }
     if (busy || !open || !pressed) return Action::none;
+    if (page==Page::touch) { editor_input(pressed); return Action::none; }
+    // Capture consumes physical presses separately, including Circle. Touch Back
+    // remains a cancellation route without reserving a mappable physical button.
+    if (page==Page::confirm && mapping_dialog==MappingDialog::capture) {
+        if (pressed&SCE_CTRL_CIRCLE) finish_mapping(false);
+        return Action::none;
+    }
     const auto old_page=page;
     const auto old_row=row;
     const auto old_settings=settings;
     const auto action=handle_input(pressed);
+    if (old_page==Page::confirm && page!=old_page && mapping_dialog!=MappingDialog::none)
+        return action; // finish_mapping already selected the appropriate sound.
     const bool cancel=pressed&SCE_CTRL_CIRCLE || !open ||
         (old_page==Page::confirm && page!=old_page && action==Action::none);
     if (cancel) sound=Sound::cancel;
@@ -258,7 +376,10 @@ Action Menu::input(unsigned pressed) {
 Action Menu::handle_input(unsigned pressed) {
     if (pressed&SCE_CTRL_CIRCLE) {
         if (page==Page::home) toggle();
-        else if (page==Page::confirm) { go(previous,true); row=confirmation_row; selection.set(row,last,0); }
+        else if (page==Page::confirm) {
+            if (mapping_dialog!=MappingDialog::none) finish_mapping(false);
+            else { go(previous,true); row=confirmation_row; selection.set(row,last,0); }
+        }
         else go(page==Page::mapping?Page::controls:Page::home,true);
         return Action::none;
     }
@@ -269,12 +390,17 @@ Action Menu::handle_input(unsigned pressed) {
     const bool select=pressed&SCE_CTRL_CROSS;
     if (select && row<rows(page)) confirm_start=last;
     const auto confirm=[&](Action action) {
+        mapping_dialog=MappingDialog::none;
         previous=page;
         confirmation_row=row;
         confirmation=action;
         go(Page::confirm);
     };
     if (page==Page::confirm && select) {
+        if (mapping_dialog==MappingDialog::conflict) {
+            finish_mapping(row==0);
+            return Action::none;
+        }
         const auto action=row==0?confirmation:Action::none;
         go(previous,true);
         row=confirmation_row;
@@ -314,14 +440,19 @@ Action Menu::handle_input(unsigned pressed) {
         if (row==1) settings.analog^=1;
         if (row==2) settings.deadzone=std::clamp(int(settings.deadzone)+direction*8,16,112);
         if (row==3) settings.shortcuts=(settings.shortcuts+3+direction)%3;
-        if (row==4 && select) { Settings defaults; settings.mapping=defaults.mapping; settings.analog=1; settings.deadzone=64; settings.shortcuts=0; }
+        if (row==4 && select) { Settings defaults; settings.mapping=defaults.mapping; settings.analog=1; settings.deadzone=64; settings.shortcuts=0; settings.touch=defaults.touch; settings.touch_shortcuts=1; }
         if (row==5) settings.touchscreen^=1;
-        if (row==6) settings.touch_shortcuts^=1;
+        if (row==6) { if (select) go(Page::touch); return Action::none; }
         break;
     case Page::mapping: {
-        const auto next=(settings.mapping[row]+physical.size()+direction)%physical.size();
-        auto other=std::find(settings.mapping.begin(),settings.mapping.end(),next);
-        std::swap(*other,settings.mapping[row]); break;
+        if (select) {
+            previous=page;
+            confirmation_row=row;
+            mapping_dialog=MappingDialog::capture;
+            capture_armed=false;
+            go(Page::confirm);
+        }
+        return Action::none;
     }
     case Page::audio: {
         if (row==1) settings.menu_music^=1;
@@ -344,6 +475,15 @@ Action Menu::handle_input(unsigned pressed) {
         if (row==5 && select) settings=Settings{};
         if (row==6) settings.fast_speed=2+(settings.fast_speed-2+4+direction)%4;
         if (row==7) settings.fast_frameskip=(settings.fast_frameskip+3+direction)%3;
+        if (row==8) settings.auto_resume=(settings.auto_resume+3+direction)%3;
+        if (row==9) {
+            if (!settings.auto_resume) return Action::none;
+            settings.auto_interval=std::clamp(int(settings.auto_interval)+direction,0,6);
+        }
+        if (row==10) {
+            if (!settings.auto_resume) return Action::none;
+            settings.auto_notifications^=1;
+        }
         break;
     default: return Action::none;
     }
@@ -387,6 +527,7 @@ void Menu::draw_preview(bool foreground,float x,float y,float w,float h) const {
         return;
     }
     const float a=ease(std::clamp((t-.35f)/.65f,0.f,1.f));
+    if (editor_blend()>.5f) return;
     text(title,27,64,opacity(cream,a),"Mother 3");
     text(small,30,95,opacity(rose,a),"Take a little break.");
     vita2d_draw_rectangle(30,443,3,11,opacity(sunflower,a));
@@ -429,6 +570,383 @@ void category(unsigned item,float x,float y,unsigned color) {
     default: edge(-6,-6,-6,6); edge(-6,-6,3,-6); edge(-2,0,7,0); edge(3,-4,7,0); edge(3,4,7,0); break;
     }
 }
+}
+
+namespace {
+struct IconRaster {
+    unsigned* pixels;
+    unsigned stride,ox=0,oy=0;
+    void paint(float x0,float y0,float x1,float y1,float radius,bool disk) {
+        const float dx=x1-x0,dy=y1-y0,denom=dx*dx+dy*dy;
+        const int left=std::max(0,int(std::floor(std::min(x0,x1)-radius-1)));
+        const int right=std::min(39,int(std::ceil(std::max(x0,x1)+radius+1)));
+        const int top=std::max(0,int(std::floor(std::min(y0,y1)-radius-1)));
+        const int bottom=std::min(39,int(std::ceil(std::max(y0,y1)+radius+1)));
+        for (int y=top;y<=bottom;++y) for (int x=left;x<=right;++x) {
+            const float t=disk || denom==0?0:std::clamp(((x-x0)*dx+(y-y0)*dy)/denom,0.f,1.f);
+            const float distance=std::hypot(x-x0-t*dx,y-y0-t*dy);
+            const unsigned alpha=unsigned(255*std::clamp(radius+.5f-distance,0.f,1.f));
+            auto& pixel=pixels[(oy+y)*stride+ox+x];
+            pixel=0xffffffu|(std::max(alpha,pixel>>24)<<24);
+        }
+    }
+};
+IconRaster* icon_raster=nullptr;
+void icon_line(float x,float y,float xx,float yy,unsigned color) {
+    if (icon_raster) icon_raster->paint(x,y,xx,yy,.5f,false);
+    else vita2d_draw_line(x,y,xx,yy,color);
+}
+void icon_dot(float x,float y,float radius,unsigned color) {
+    if (icon_raster) icon_raster->paint(x,y,x,y,radius,true);
+    else vita2d_draw_fill_circle(x,y,radius,color);
+}
+void cached_icon(unsigned id,float x,float y,float scale,unsigned color) {
+    vita2d_draw_texture_tint_part_scale(icon_cache,x-20*scale,y-20*scale,
+        (id%8)*40,(id/8)*40,40,40,scale,scale,color);
+}
+void touch_ring(float x,float y,float radius,unsigned color) {
+    for (unsigned i=0;i<16;++i) {
+        const float a=i*6.2831853f/16,b=(i+1)*6.2831853f/16;
+        icon_line(x+std::cos(a)*radius,y+std::sin(a)*radius,
+                           x+std::cos(b)*radius,y+std::sin(b)*radius,color);
+    }
+}
+void shortcut_icon(front::Shortcut action,float x,float y,float size,unsigned color) {
+    if (icon_cache && !icon_raster && action<front::Shortcut::count) { cached_icon(unsigned(action),x,y,size,color); return; }
+    const auto line=[&](float a,float b,float c,float d) {
+        icon_line(x+a*size,y+b*size,x+c*size,y+d*size,color);
+    };
+    const auto box=[&](float a,float b,float w,float h) {
+        line(a,b,a+w,b); line(a+w,b,a+w,b+h); line(a+w,b+h,a,b+h); line(a,b+h,a,b);
+    };
+    using A=front::Shortcut;
+    switch(action) {
+    case A::none: touch_ring(x,y,7*size,color); line(-5,5,5,-5); break;
+    case A::menu: for(int i=-1;i<=1;++i) line(-8,i*5,8,i*5); break;
+    case A::fast_forward: case A::fast_speed:
+        for(int i=0;i<2;++i) { float a=-8+i*9; line(a,-7,a+8,0); line(a+8,0,a,7); line(a,7,a,-7); }
+        if(action==A::fast_speed) { line(-7,11,7,11); line(0,8,0,14); } break;
+    case A::widescreen: box(-10,-6,20,12); line(-15,0,-10,0); line(10,0,15,0); break;
+    case A::scale: box(-7,-5,14,10); line(-12,-4,-12,-10); line(-12,-10,-6,-10);
+        line(12,4,12,10); line(12,10,6,10); break;
+    case A::shader:
+        for(int i=-1;i<=1;++i) for(int j=-1;j<=1;++j) {
+            icon_dot(x+i*6*size,y+j*6*size,1.5f*size,color);
+        }
+        break;
+    case A::color: touch_ring(x-4*size,y+3*size,5*size,color); touch_ring(x+4*size,y+3*size,5*size,color);
+        touch_ring(x,y-4*size,5*size,color); break;
+    case A::audio: box(-9,-3,4,6); line(-5,-3,2,-8); line(2,-8,2,8); line(2,8,-5,3);
+        line(6,-6,10,0); line(10,0,6,6); break;
+    case A::save_menu: case A::load_menu: case A::quick_save: case A::quick_load:
+        box(-9,-9,18,18); box(-4,-9,8,5); box(-5,3,10,6);
+        if(action==A::quick_save || action==A::quick_load) { line(13,-6,13,6); line(10,0,16,0); }
+        else { line(-13,-6,-13,6); line(-16,0,-10,0); }
+        if(action==A::load_menu || action==A::quick_load) { line(-3,0,0,-3); line(0,-3,3,0); }
+        break;
+    case A::fps: box(-11,-7,22,14); line(-7,3,-4,-2); line(-4,-2,0,3); line(0,3,7,-4); break;
+    default: break;
+    }
+}
+void gesture_icon(float x,float y,bool dual,float radius,unsigned color) {
+    if (icon_cache && !icon_raster && radius==5) { cached_icon(14+unsigned(dual),x,y,1,color); return; }
+    touch_ring(x,y,radius,color);
+    icon_dot(x,y,2,color);
+    if (dual) touch_ring(x+7,y-5,radius,color);
+}
+vita2d_texture* create_icon_cache() {
+    auto* texture=vita2d_create_empty_texture(320,80);
+    if (!texture) return nullptr;
+    auto* data=static_cast<unsigned*>(vita2d_texture_get_datap(texture));
+    const unsigned bytes=vita2d_texture_get_stride(texture);
+    if (!data || bytes<320*4) { vita2d_free_texture(texture); return nullptr; }
+    std::memset(data,0,bytes*80);
+    IconRaster raster{data,bytes/4};
+    icon_raster=&raster;
+    for (unsigned i=0;i<16;++i) {
+        raster.ox=(i%8)*40; raster.oy=(i/8)*40;
+        if (i<14) shortcut_icon(front::Shortcut(i),20,20,1,0xffffffffu);
+        else gesture_icon(20,20,i==15,5,0xffffffffu);
+    }
+    icon_raster=nullptr;
+    vita2d_texture_set_filters(texture,SCE_GXM_TEXTURE_FILTER_LINEAR,SCE_GXM_TEXTURE_FILTER_LINEAR);
+    icon_cache=texture;
+    return texture;
+}
+}
+
+void Menu::open_page(Page next) { if (!atlas) return; open=true; go(next); sound=Sound::pause; }
+void Menu::confirm_quick_load() {
+    if (!atlas) return;
+    open=true; previous=Page::home; confirmation_row=0;
+    mapping_dialog=MappingDialog::none; confirmation=Action::quick_load;
+    go(Page::confirm); sound=Sound::pause;
+}
+void Menu::notify(const char* message) {
+    std::snprintf(feedback.data(),feedback.size(),"%s",message);
+    feedback_time=last;
+}
+void Menu::draw_feedback() const {
+    if (!atlas || !feedback[0] || last-feedback_time>2200000 || (open && !editor_testing)) return;
+    const float alpha=settings.motion==2?1.f:last<feedback_time+1800000?progress(last,feedback_time,duration(160000)):
+        1-progress(last,feedback_time+1800000,400000);
+    const float y=490+(settings.motion==0?10*(1-ease(alpha)):0);
+    draw_card(309,y,342,36,opacity(deep,alpha*.94f));
+    text(small,325,y+25,opacity(cream,alpha),feedback.data());
+}
+void Menu::auto_save_started() { save_notice.start(last,settings.auto_resume && settings.auto_notifications); }
+void Menu::auto_save_finished(bool success) { save_notice.finish(last,success,settings.auto_resume && settings.auto_notifications); }
+void Menu::draw_auto_save() const {
+    if (!atlas || !settings.auto_resume || !settings.auto_notifications) return;
+    const float a=save_notice.alpha(last,settings.motion);
+    if (a<=0) return;
+    using Stage=front::AutoSaveNotice::Stage;
+    const auto stage=save_notice.stage;
+    const float width=stage==Stage::failed?216:184;
+    const float x=944-width+(settings.motion==2?0:(settings.motion==1?12:24)*(1-ease(save_notice.entry(last,settings.motion))));
+    constexpr float y=492;
+    draw_card(x+2,y+2,width,36,opacity(shadow,a*.7f));
+    draw_card(x,y,width,36,opacity(deep,a*.94f));
+    if (stage==Stage::saving) {
+        const float bob=settings.motion==2?0:std::sin((last-save_notice.entered)/140000.f)*(settings.motion==1?.5f:1.5f);
+        shortcut_icon(front::Shortcut::quick_save,x+21,y+16+bob,.72f,opacity(sunflower,a));
+        const unsigned dots=settings.motion==2?3:1+unsigned((last-save_notice.entered)/180000)%3;
+        for (unsigned i=0;i<dots;++i) vita2d_draw_rectangle(x+14+i*5,y+29,3,2,opacity(sunflower,a));
+    } else if (stage==Stage::saved) {
+        vita2d_draw_line(x+12,y+18,x+19,y+25,opacity(sunflower,a));
+        vita2d_draw_line(x+19,y+25,x+30,y+11,opacity(sunflower,a));
+        vita2d_draw_line(x+12,y+19,x+19,y+26,opacity(sunflower,a));
+    } else {
+        shortcut_icon(front::Shortcut::none,x+21,y+18,.85f,opacity(rose,a));
+    }
+    text(small,x+43,y+25,opacity(cream,a),stage==Stage::saving?"Saving...":stage==Stage::saved?"Auto-saved":"Auto-save failed");
+}
+float Menu::editor_blend() const { return editor_animation.value(last)*slide(); }
+bool Menu::editor_transitioning() const {
+    const auto blend=editor_blend();
+    return blend>.001f && (blend<.999f || layout_animation.value(last)<.999f);
+}
+void Menu::validate_editor() {
+    dirty|=settings.repair_touch();
+    const unsigned count=front::zone_count(settings.touch.layout);
+    if (editor_zone>=count) editor_zone=0;
+    if (editor_gesture>1) editor_gesture=1;
+    if (editor_action>=unsigned(front::Shortcut::count)) editor_action=0;
+    if (editor_section>=6) editor_section=0;
+    if (old_layout>=5) { old_layout=settings.touch.layout; layout_animation={1,1,last,0}; }
+    const auto repair_tween=[&](Tween& tween,float limit,float fallback) {
+        if (!std::isfinite(tween.from) || !std::isfinite(tween.to) || tween.from<0 || tween.to<0 ||
+            tween.from>limit || tween.to>limit || tween.duration>1000000 || tween.start>last)
+            tween={fallback,fallback,last,0};
+    };
+    repair_tween(layout_animation,1,1);
+    repair_tween(editor_animation,1,page==Page::touch?1:0);
+    repair_tween(icon_selection,6,editor_action%7);
+    repair_tween(icon_row,1,editor_action/7);
+    if (!std::isfinite(page_phase) || page_phase<0 || page_phase>1) page_phase=0;
+    if (page_start>last) page_start=last;
+    if (page_duration>1000000) page_duration=duration(180000);
+}
+void Menu::editor_layout(unsigned next) {
+    if (next>=5) return;
+    if (next==settings.touch.layout) return;
+    old_layout=settings.touch.layout; settings.touch.layout=next;
+    layout_animation={0,1,last,duration(220000)};
+    editor_zone=0; test_gestures.reset(); dirty=true; sound=Sound::confirm;
+    editor_action=unsigned(settings.touch.bindings[next][0].dual);
+}
+void Menu::editor_select() {
+    auto& binding=settings.touch.bindings[settings.touch.layout][editor_zone];
+    const auto old=editor_gesture?binding.dual:binding.single;
+    if (editor_gesture) binding.dual=front::Shortcut(editor_action);
+    else binding.single=front::Shortcut(editor_action);
+    if (old!=front::Shortcut(editor_action)) {
+        changed_layout=settings.touch.layout; changed_zone=editor_zone; changed_gesture=editor_gesture;
+        assignment_changed=last;
+    }
+    dirty=true; sound=Sound::confirm;
+}
+void Menu::editor_input(unsigned pressed) {
+    if (pressed&SCE_CTRL_CIRCLE) {
+        if (editor_testing) { editor_testing=false; test_gestures.reset(); }
+        else go(Page::controls,true);
+        sound=Sound::cancel; return;
+    }
+    if (pressed&SCE_CTRL_SQUARE) { editor_testing=!editor_testing; test_gestures.reset(); sound=Sound::confirm; return; }
+    if (editor_testing) return;
+    if (pressed&SCE_CTRL_LTRIGGER) editor_section=(editor_section+5)%6;
+    if (pressed&SCE_CTRL_RTRIGGER) editor_section=(editor_section+1)%6;
+    if (pressed&SCE_CTRL_TRIANGLE) { editor_gesture^=1; gesture_demo=last; sound=Sound::navigate; }
+    int delta=(pressed&(SCE_CTRL_LEFT|SCE_CTRL_UP))?-1:(pressed&(SCE_CTRL_RIGHT|SCE_CTRL_DOWN))?1:0;
+    if (editor_section==0 && delta) editor_zone=(editor_zone+front::zone_count(settings.touch.layout)+delta)%front::zone_count(settings.touch.layout);
+    if (editor_section==1 && delta) editor_layout((settings.touch.layout+5+delta)%5);
+    if (editor_section==2 && delta) { editor_gesture^=1; gesture_demo=last; }
+    if (editor_section==3 && delta) {
+        const int step=pressed&(SCE_CTRL_UP|SCE_CTRL_DOWN)?7:1;
+        editor_action=(editor_action+14+delta*step)%14;
+    }
+    if (editor_section<3) {
+        const auto b=settings.touch.bindings[settings.touch.layout][editor_zone];
+        editor_action=unsigned(editor_gesture?b.dual:b.single);
+    }
+    if (pressed&SCE_CTRL_CROSS) {
+        if (editor_section==3) editor_select();
+        else if (editor_section==4) { editor_testing=true; test_gestures.reset(); }
+        else if (editor_section==5) { settings.touch_shortcuts^=1; dirty=true; }
+        else editor_section++;
+        sound=Sound::confirm;
+    } else if (pressed) sound=Sound::navigate;
+    icon_selection.set(editor_action%7,last,duration(90000));
+    icon_row.set(editor_action/7,last,duration(90000));
+}
+void Menu::editor_touch(const front::TouchEvent& event) {
+    if ((!settings.touchscreen && !editor_testing) || position<1 || editor_blend()<.99f) return;
+    if (event.released && event.tap && HitBox{800,264,124,69}.contains(event.point)) {
+        editor_testing=!editor_testing; test_gestures.reset(); sound=Sound::confirm; return;
+    }
+    if (editor_testing) {
+        auto p=event.point;
+        const bool inside=HitBox{24,96,600,340}.contains(p);
+        p={(p.x-24)*960/600,(p.y-96)*544/340};
+        const auto hit=test_gestures.update(settings.touch,event.contacts && !inside?2:event.contacts,event.finger,p,last);
+        if (hit.action!=front::Shortcut::none) {
+            editor_zone=hit.zone;
+            char message[96]; std::snprintf(message,sizeof message,"Test %s: %s",hit.dual?"double":"single",front::shortcut_names[unsigned(hit.action)]);
+            notify(message); sound=Sound::confirm;
+        }
+        return;
+    }
+    if (!event.released || !event.tap) return;
+    const auto p=event.point;
+    if (HitBox{24,96,600,340}.contains(p)) {
+        const int zone=front::touch_zone(settings.touch.layout,{(p.x-24)*960/600,(p.y-96)*544/340});
+        if (zone>=0) editor_zone=zone;
+        editor_section=0;
+    }
+    for (unsigned i=0;i<5;++i) if (HitBox{650.f+(i%2)*150,96.f+(i/2)*84,124,69}.contains(p)) {
+        editor_layout(i); editor_section=1;
+    }
+    for (unsigned i=0;i<2;++i) if (HitBox{650.f+i*150,352,124,56}.contains(p)) {
+        editor_gesture=i; editor_section=2; gesture_demo=last;
+    }
+    if (HitBox{650,414,274,28}.contains(p)) {
+        settings.touch_shortcuts^=1; dirty=true; editor_section=5;
+    }
+    if (HitBox{24,450,600,84}.contains(p)) {
+        editor_action=std::min(6u,unsigned((p.x-24)/85))+7*unsigned(p.y>=492);
+        editor_section=3; editor_select();
+    } else {
+        const auto b=settings.touch.bindings[settings.touch.layout][editor_zone];
+        editor_action=unsigned(editor_gesture?b.dual:b.single);
+    }
+    icon_selection.set(editor_action%7,last,duration(90000));
+    icon_row.set(editor_action/7,last,duration(90000));
+    sound=Sound::confirm;
+}
+void Menu::draw_touch_editor() const {
+    const float alpha=editor_blend();
+    const auto ink=[&](unsigned c){return opacity(c,alpha);};
+    vita2d_draw_rectangle(638,0,322,544,ink(deep));
+    text(heading,26,51,ink(cream),"Touchscreen Shortcuts");
+    constexpr const char* focus_names[]{"Zone","Layout","Gesture","Shortcut","Test","Enable"};
+    text(small,650,58,ink(sunflower),focus_names[editor_section]);
+    text(small,26,79,ink(rose),editor_testing?"TEST LAYOUT - shortcuts are demonstrations only":"Choose a zone, a gesture, then a shortcut");
+    const float blend=layout_animation.value(last);
+    const unsigned layout=settings.touch.layout;
+    const unsigned count=front::zone_count(layout),old_count=front::zone_count(old_layout);
+    const auto changed=[&](unsigned zone,unsigned gesture) {
+        return assignment_changed && layout==changed_layout && zone==changed_zone && gesture==changed_gesture &&
+            last-assignment_changed<350000;
+    };
+    const auto bump=[&](unsigned zone,unsigned gesture) {
+        return changed(zone,gesture) && settings.motion!=2?
+            (settings.motion==1?.06f:.12f)*std::sin(progress(last,assignment_changed,settings.motion==1?175000:350000)*3.14159265f):0.f;
+    };
+    for (unsigned i=0;i<std::max(count,old_count);++i) {
+        auto a=i<old_count?front::zone_rect(old_layout,i):front::ZoneRect{.5f,.5f,0,0};
+        auto b=i<count?front::zone_rect(layout,i):front::ZoneRect{.5f,.5f,0,0};
+        const float x=24+600*(a.x+(b.x-a.x)*blend),y=96+340*(a.y+(b.y-a.y)*blend);
+        const float w=600*(a.w+(b.w-a.w)*blend),h=340*(a.h+(b.h-a.h)*blend);
+        const bool selected=i==editor_zone && i<count;
+        vita2d_draw_rectangle(x+2,y+2,std::max(0.f,w-4),std::max(0.f,h-4),opacity(selected?sunflower:deep,alpha*(selected?.14f:.25f)));
+        if (selected) for (unsigned glow=1;glow<=3;++glow) {
+            const float pulse=settings.motion==2?0:.05f*std::sin(last/180000.f);
+            const auto color=opacity(sunflower,alpha*(.1f+pulse)/glow);
+            vita2d_draw_rectangle(x,y,w,glow*2,color); vita2d_draw_rectangle(x,y+h-glow*2,w,glow*2,color);
+        }
+        const auto color=ink(selected?sunflower:cream);
+        vita2d_draw_line(x,y,x+w,y,color); vita2d_draw_line(x+w,y,x+w,y+h,color);
+        vita2d_draw_line(x+w,y+h,x,y+h,color); vita2d_draw_line(x,y+h,x,y,color);
+        if (i<count && blend>.5f && w>=240 && h>=90) {
+            const auto binding=settings.touch.bindings[layout][i];
+            const float card_h=std::clamp(h-24,76.f,104.f),card_w=std::min(124.f,w/2-20);
+            const float card_y=y+(h-card_h)/2;
+            const float icon_scale=1.55f+.4f*std::clamp((h-113)/57,0.f,1.f);
+            for (unsigned gesture=0;gesture<2;++gesture) {
+                const float cx=x+w*(gesture?.75f:.25f),left=cx-card_w/2;
+                const bool flash=changed(i,gesture),focused=selected && editor_gesture==gesture;
+                draw_card(left,card_y,card_w,card_h,opacity(deep,alpha*(selected?.92f:.82f)));
+                if (flash || focused) {
+                    const auto border=opacity(sunflower,alpha*(flash?.95f:.6f));
+                    vita2d_draw_rectangle(left,card_y,card_w,2,border);
+                    vita2d_draw_rectangle(left,card_y+card_h-2,card_w,2,border);
+                }
+                gesture_icon(cx-40,card_y+16,gesture,5,ink(rose));
+                text(metadata,cx-24,card_y+22,ink(cream),gesture?"Double tap":"Single tap");
+                shortcut_icon(gesture?binding.dual:binding.single,cx,card_y+card_h*.63f,
+                    icon_scale*(1+bump(i,gesture)),ink(flash || focused?sunflower:cream));
+            }
+        }
+    }
+    for (unsigned i=0;i<5;++i) {
+        const float x=650+(i%2)*150,y=96+(i/2)*84;
+        draw_card(x-3,y-3,130,75,ink(i==layout?sunflower:burgundy));
+        vita2d_draw_rectangle(x,y,124,69,ink(deep));
+        for (unsigned j=0;j<front::zone_count(i);++j) {
+            const auto r=front::zone_rect(i,j);
+            const float l=x+r.x*124,t=y+r.y*69,w=r.w*124,h=r.h*69;
+            vita2d_draw_line(l,t,l+w,t,ink(cream)); vita2d_draw_line(l,t,l,t+h,ink(cream));
+        }
+    }
+    draw_card(800,264,124,69,ink(editor_testing?sunflower:burgundy));
+    shortcut_icon(front::Shortcut::fps,862,285,1,ink(editor_testing?deep:cream));
+    text(small,810,316,ink(editor_testing?deep:cream),editor_testing?"Stop Test":"Test Layout");
+    for (unsigned i=0;i<2;++i) {
+        const float x=650+i*150;
+        const bool flash=changed(editor_zone,i);
+        draw_card(x,352,124,56,ink(editor_gesture==i?cream:burgundy));
+        gesture_icon(x+16,363,i,5,ink(editor_gesture==i?deep:cream));
+        text(metadata,x+33,370,ink(editor_gesture==i?deep:cream),i?"Double tap":"Single tap");
+        const auto binding=settings.touch.bindings[layout][editor_zone];
+        shortcut_icon(i?binding.dual:binding.single,x+62,389,1.35f*(1+bump(editor_zone,i)),
+            ink(editor_gesture==i?deep:flash?sunflower:cream));
+        if (flash) vita2d_draw_rectangle(x,406,124,2,ink(sunflower));
+    }
+    if (last-gesture_demo<1400000 && settings.motion!=2) {
+        const float phase=float((last-gesture_demo)%(editor_gesture?600000:900000))/(editor_gesture?600000:900000);
+        touch_ring(666+editor_gesture*150,363,6+phase*6,opacity(sunflower,alpha*(1-phase)));
+    }
+    draw_card(650,414,274,28,ink(burgundy));
+    text(small,663,435,ink(cream),settings.touch_shortcuts?"Gameplay shortcuts: On":"Gameplay shortcuts: Off");
+    draw_card(25+icon_selection.value(last)*85,450+icon_row.value(last)*42,80,38,ink(cream));
+    for (unsigned i=0;i<14;++i) {
+        const float x=65+(i%7)*85,y=469+(i/7)*42;
+        shortcut_icon(front::Shortcut(i),x,y,1,ink(i==editor_action?deep:cream));
+    }
+    constexpr const char* captions[]{"None","Menu","Fast Fwd","FF Speed","Wide","Scale","Shader",
+        "Color","Audio","Save Menu","Load Menu","Quick Save","Quick Load","FPS"};
+    const auto* caption=captions[editor_action];
+    float caption_width=0;
+    for (const char* c=caption;*c;++c) caption_width+=glyphs[metadata][*c-32].advance/64.f;
+    text(metadata,65+(editor_action%7)*85-caption_width/2,490+(editor_action/7)*42,ink(sunflower),caption);
+    const auto selected=settings.touch.bindings[layout][editor_zone];
+    gesture_icon(660,455,false,5,ink(rose));
+    text(metadata,682,462,ink(cream),front::shortcut_names[unsigned(selected.single)]);
+    gesture_icon(660,480,true,5,ink(rose));
+    text(metadata,682,487,ink(cream),front::shortcut_names[unsigned(selected.dual)]);
+    text(small,650,517,ink(sunflower),front::shortcut_names[editor_action]);
+    text(metadata,650,80,ink(rose),"L/R: focus   Triangle: gesture");
+    text(metadata,650,537,ink(rose),"Square: test   Circle: back");
 }
 
 void Menu::panel_page(Page shown,float x,float alpha,float focus,float focus_lift,unsigned active) const {
@@ -515,7 +1033,7 @@ void Menu::panel_page(Page shown,float x,float alpha,float focus,float focus_lif
         }
         case Page::controls: {
             constexpr const char* labels[]{"Button mappings","Left stick movement","Deadzone","Right stick shortcuts","Restore controls",
-                "Touchscreen controls","Gameplay touch shortcuts"};
+                "Touch menu navigation","Touchscreen Shortcuts"};
             label_text=labels[i];
             if (i==1) toggle=settings.analog;
             if (i==2) {
@@ -524,15 +1042,25 @@ void Menu::panel_page(Page shown,float x,float alpha,float focus,float focus_lif
             }
             if (i==3) std::snprintf(value,sizeof value,"%s",settings.shortcuts==0?"Off":settings.shortcuts==1?"Mode / Scale":"Scale / Mode");
             if (i==5) toggle=settings.touchscreen;
-            if (i==6) toggle=settings.touch_shortcuts;
+            if (i==6) std::snprintf(value,sizeof value,"Edit >");
             break;
         }
         case Page::mapping: {
             label_text=actions[i];
             const auto key=settings.mapping[i];
+            const bool conflict=shared_actions(i)!=0;
+            const auto ink=conflict?tint(RGBA8(231,68,66,255)):primary;
+            if (conflict) {
+                const float wx=left+269,wy=top+15;
+                vita2d_draw_line(wx,wy-7,wx-7,wy+6,ink);
+                vita2d_draw_line(wx-7,wy+6,wx+7,wy+6,ink);
+                vita2d_draw_line(wx+7,wy+6,wx,wy-7,ink);
+                vita2d_draw_line(wx,wy-2,wx,wy+1,ink);
+                vita2d_draw_fill_circle(wx,wy+4,1,ink);
+            }
             if ((key>=2 && key<=3) || (key>=8 && key<=9))
-                std::snprintf(value,sizeof value,"%s",names[key]);
-            else vita_glyph(key,left+338,top+15,primary);
+                text(metadata,left+346,top+23,ink,names[key],true);
+            else vita_glyph(key,left+338,top+15,ink);
             break;
         }
         case Page::audio: {
@@ -551,7 +1079,7 @@ void Menu::panel_page(Page shown,float x,float alpha,float focus,float focus_lif
         }
         case Page::system: {
             constexpr const char* labels[]{"Restart Game","Exit Game","FPS display","Diagnostics","Startup Intro","Restore defaults",
-                "Fast-forward Speed","Fast-forward Frameskip"};
+                "Fast-forward Speed","Fast-forward Frameskip","Auto-resume","Auto-save Interval","Auto-save Notifications"};
             label_text=labels[i];
             if (i==2) toggle=settings.fps;
             if (i==3) toggle=settings.diagnostics;
@@ -561,31 +1089,48 @@ void Menu::panel_page(Page shown,float x,float alpha,float focus,float focus_lif
                 constexpr const char* modes[]{"Automatic","Aggressive","Off"};
                 std::snprintf(value,sizeof value,"%s",modes[settings.fast_frameskip]);
             }
+            if (i==8) {
+                constexpr const char* modes[]{"Off","Ask on Startup","Automatic"};
+                std::snprintf(value,sizeof value,"%s",modes[settings.auto_resume]);
+            }
+            if (i==9) {
+                std::snprintf(value,sizeof value,"%s",intervals[settings.auto_interval]);
+                slider=settings.auto_interval/6.f;
+            }
+            if (i==10) toggle=settings.auto_notifications;
             break;
         }
-        case Page::confirm: case Page::credits: return;
+        case Page::confirm: case Page::credits: case Page::touch: return;
         }
         const float baseline=top+(shown==Page::mapping?23:29);
-        text(shown==Page::home?label:compact,left+(shown==Page::home?38:14),baseline,primary,label_text);
-        if (*value) text(shown==Page::mapping?metadata:small,left+346,baseline,secondary,value,true);
+        const bool disabled=shown==Page::system && i>=9 && !settings.auto_resume;
+        text(shown==Page::home?label:shown==Page::system && i==7?small:compact,left+(shown==Page::home?38:14),baseline,
+             disabled?opacity(rose,alpha*.4f):primary,label_text);
+        if (*value) text(shown==Page::mapping?metadata:small,left+346,
+            shown==Page::system && i==9?top+15:baseline,disabled?opacity(rose,alpha*.4f):secondary,value,true);
         if (toggle>=0) {
             const float p=shown==page && active==i?switch_fill.value(last):float(toggle);
-            draw_card(left+297,top+13,48,17,tint(focused?rose:deep));
-            vita2d_draw_fill_circle(left+306+p*30,top+21,6,tint(focused?burgundy:sunflower));
+            draw_card(left+297,top+13,48,17,disabled?opacity(rose,alpha*.15f):tint(focused?rose:deep));
+            vita2d_draw_fill_circle(left+306+p*30,top+21,6,disabled?opacity(rose,alpha*.3f):tint(focused?burgundy:sunflower));
         }
         if (slider>=0) {
             if (shown==page && active==i) slider=slider_fill.value(last);
             const float start=x+slider_offset(shown);
             const float width=slider_width(shown);
-            vita2d_draw_rectangle(start,top+21,width,3,tint(focused?rose:deep));
-            vita2d_draw_rectangle(start,top+21,width*slider,3,tint(focused?berry:sunflower));
-            vita2d_draw_fill_circle(start+width*slider,top+22,4,secondary);
+            const float sy=shown==Page::system?top+26:top+21;
+            const auto ink=disabled?opacity(rose,alpha*.3f):secondary;
+            vita2d_draw_rectangle(start,sy,width,3,tint(focused?rose:deep));
+            vita2d_draw_rectangle(start,sy,width*slider,3,disabled?ink:tint(focused?berry:sunflower));
+            vita2d_draw_fill_circle(start+width*slider,sy+1,4,ink);
         }
     }
 }
 
 void Menu::draw() {
+    validate_editor();
+    if (showing_resume()) { draw_resume(); return; }
     if (position<=0 || !atlas) return;
+    if (editor_blend()>.001f && (page==Page::touch || editor_blend()>.5f)) { draw_touch_editor(); return; }
     const auto geometry=layout();
     const float x=geometry.x;
     vita2d_draw_rectangle(x-3,0,3,544,shadow);
@@ -609,15 +1154,52 @@ void Menu::draw() {
         const float left=geometry.modal_x,top=geometry.modal_y;
         draw_card(left+3,top+5,w,h,opacity(shadow,a));
         draw_card(left,top,w,h,opacity(cream,a));
-        const char* verb=confirmation==Action::save?"Overwrite slot?":confirmation==Action::erase?"Delete slot?":
+        const char* verb=confirmation==Action::quick_load?"Load quick save?":confirmation==Action::save?"Overwrite slot?":confirmation==Action::erase?"Delete slot?":
             confirmation==Action::restart?"Restart game?":"Exit game?";
-        const char* note=confirmation==Action::save?"This replaces the current state.":confirmation==Action::erase?
+        const char* note=confirmation==Action::quick_load?"Current progress will be replaced.":confirmation==Action::save?"This replaces the current state.":confirmation==Action::erase?
             "This removes the saved state.":confirmation==Action::restart?"Unsaved progress will be lost.":"Your battery save will be kept.";
-        text(heading,left+20,top+43,opacity(deep,a),verb);
-        text(small,left+20,top+73,opacity(burgundy,a),note);
+        if (mapping_dialog==MappingDialog::capture) {
+            text(small,left+20,top+24,opacity(deep,a),"Press the button you want to assign");
+            text(compact,left+20,top+49,opacity(deep,a),actions[confirmation_row]);
+            char current[64];
+            std::snprintf(current,sizeof current,"Current: %s",names[settings.mapping[confirmation_row]]);
+            text(small,left+20,top+73,opacity(burgundy,a),current);
+        } else if (mapping_dialog==MappingDialog::conflict) {
+            unsigned first=0,count=0;
+            for (unsigned i=0;i<settings.mapping.size();++i)
+                if (i!=confirmation_row && settings.mapping[i]==pending_button) {
+                    if (!count) first=i;
+                    ++count;
+                }
+            char line[96];
+            std::snprintf(line,sizeof line,"%s is already assigned to",names[pending_button]);
+            text(small,left+20,top+24,opacity(deep,a),line);
+            if (count>1) std::snprintf(line,sizeof line,"%s (+%u others).",actions[first],count-1);
+            else std::snprintf(line,sizeof line,"%s.",actions[first]);
+            text(small,left+20,top+48,opacity(burgundy,a),line);
+            std::snprintf(line,sizeof line,"Assign it to %s as well?",actions[confirmation_row]);
+            text(small,left+20,top+73,opacity(deep,a),line);
+            bool guest=confirmation_row<10,shortcut=confirmation_row>=10;
+            for (unsigned i=0;i<settings.mapping.size();++i) if (settings.mapping[i]==pending_button) {
+                guest|=i<10;
+                shortcut|=i>=10;
+            }
+            if (guest && shortcut)
+                text(metadata,left+20,top+195,opacity(burgundy,a),"Warning: also runs a frontend shortcut.");
+        } else {
+            text(heading,left+20,top+43,opacity(deep,a),verb);
+            text(small,left+20,top+73,opacity(burgundy,a),note);
+        }
         const float pick=opening?focus:0;
-        draw_card(left+13,top+89+pick*48,w-26,42,opacity(burgundy,a));
-        text(label,left+27,top+118,opacity(pick<.5f?cream:deep,a),"Confirm");
+        if (mapping_dialog==MappingDialog::capture)
+            text(small,left+20,top+118,opacity(burgundy,a),"Tap Cancel, or close with START+SELECT");
+        else {
+            draw_card(left+13,top+89+pick*48,w-26,42,opacity(burgundy,a));
+            text(label,left+27,top+118,opacity(pick<.5f?cream:deep,a),
+                mapping_dialog==MappingDialog::conflict?"Assign anyway":"Confirm");
+        }
+        if (mapping_dialog==MappingDialog::capture)
+            draw_card(left+13,top+137,w-26,42,opacity(burgundy,a));
         text(label,left+27,top+166,opacity(pick>=.5f?cream:deep,a),"Cancel");
     } else {
         if (t<1) panel_page(outgoing,x-distance*blend,1-blend,outgoing_row,outgoing_row,outgoing_row);
@@ -625,6 +1207,25 @@ void Menu::draw() {
     }
 
     const bool toast=status && last-toast_start<2700000;
+    if (page==Page::mapping && !busy && !toast) {
+        unsigned conflicts=0;
+        for (unsigned i=0;i<settings.mapping.size();++i) conflicts|=shared_actions(i);
+        if (conflicts) {
+            char others[128]{};
+            const auto shared=shared_actions(row);
+            const bool shortcut=(row<10 && (shared&0xc00)) || (row>=10 && (shared&0x3ff));
+            std::snprintf(others,sizeof others,"%s",shortcut?"Shortcut conflict: ":"Also: ");
+            bool first=true;
+            for (unsigned i=0;i<settings.mapping.size();++i) if (shared&(1u<<i)) {
+                const auto used=std::strlen(others);
+                if (used+std::strlen(actions[i])>39) { std::strcat(others," ..."); break; }
+                std::snprintf(others+used,sizeof others-used,"%s%s",first?"":", ",actions[i]);
+                first=false;
+            }
+            if (shared) text(metadata,x+26,482,sunflower,others);
+            text(metadata,x+26,501,rose,"Shared buttons trigger every assignment.");
+        }
+    }
     if (page==Page::home && !busy && !toast) {
         constexpr const char* tips[]{"Return to your game","Capture your progress","Return to a saved moment",
             "Adjust the picture and menu","Make the buttons yours","Mix game and menu audio","Manage the application","Meet the people behind it","Close Mother 3"};
@@ -640,15 +1241,20 @@ void Menu::draw() {
         text(small,left+11,485,opacity(success?sunflower:cream,a),busy?"Working...":status);
     }
     const float gx=footer(0).x+6;
-    if (page==Page::credits) {
+    const bool capturing=page==Page::confirm && mapping_dialog==MappingDialog::capture;
+    if (capturing) {
+        text(small,x+26,524,cream,"Physical buttons assign; touch cancels");
+    } else if (page==Page::credits) {
         vita_glyph(4,gx,515,cream);
         text(small,gx+17,524,cream,"Scroll");
     } else {
         vita_glyph(0,gx,518,cream);
         text(small,gx+17,524,cream,"Select");
     }
-    vita_glyph(1,footer(1).x+12,518,cream);
-    text(small,footer(1).x+29,524,cream,"Back");
+    if (!capturing) {
+        vita_glyph(1,footer(1).x+12,518,cream);
+        text(small,footer(1).x+29,524,cream,"Back");
+    }
     if (page==Page::save || page==Page::load) {
         vita_glyph(10,footer(2).x+9,518,cream);
         text(small,footer(2).x+26,524,cream,"Delete slot");
@@ -664,11 +1270,11 @@ void Menu::draw_fps(float fps) const {
 }
 
 int Menu::row_step(Page shown) {
-    return shown==Page::save || shown==Page::load?72:shown==Page::mapping?32:
+    return shown==Page::system?35:shown==Page::save || shown==Page::load?72:shown==Page::mapping?32:
         shown==Page::home || shown==Page::display || shown==Page::system?43:47;
 }
 int Menu::row_height(Page shown) {
-    return shown==Page::save || shown==Page::load?65:shown==Page::mapping?30:
+    return shown==Page::system?33:shown==Page::save || shown==Page::load?65:shown==Page::mapping?30:
         shown==Page::home || shown==Page::display || shown==Page::system?40:42;
 }
 Menu::Layout Menu::layout() const {
@@ -704,11 +1310,22 @@ std::uint8_t* Menu::slider_value() {
         row==4?&settings.effects_volume:row==6?&settings.fast_volume:nullptr;
     if (page==Page::controls && row==2) return &settings.deadzone;
     if (page==Page::display && row==8) return &settings.shader_intensity;
+    if (page==Page::system && row==9 && settings.auto_resume) return &settings.auto_interval;
     return nullptr;
 }
 float Menu::slider_offset(Page shown) { return shown==Page::audio?276:234; }
-float Menu::slider_width(Page shown) { return shown==Page::audio?44:80; }
+float Menu::slider_width(Page shown) { return shown==Page::audio?44:shown==Page::system?112:80; }
 Action Menu::touch(const front::TouchEvent& event) {
+    validate_editor();
+    if (page==Page::touch && open && !busy) { editor_touch(event); return Action::none; }
+    if (showing_resume()) {
+        if (resume_prompt && event.released && event.tap &&
+            event.point.x>=285 && event.point.x<=675 && event.point.y>=326 && event.point.y<422) {
+            resume_choice=event.point.y>=374;
+            return input(SCE_CTRL_CROSS);
+        }
+        return Action::none;
+    }
     if (event.cancelled) { cancel_touch(); return Action::none; }
     const auto bounds=layout();
     // Controls are actionable once their incoming page has settled.
@@ -723,6 +1340,7 @@ Action Menu::touch(const front::TouchEvent& event) {
         const float local=event.point.y-bounds.modal_y;
         hit=event.point.x>=bounds.modal_x+13 && event.point.x<=bounds.modal_x+bounds.modal_w-13?
             (local>=89 && local<131?0:local>=137 && local<179?1:-1):-1;
+        if (mapping_dialog==MappingDialog::capture && hit==0) hit=-1;
     }
     if (event.pressed) {
         touch_down=true; touch_page=page; touch_row=hit;
@@ -757,7 +1375,7 @@ Action Menu::touch(const front::TouchEvent& event) {
     if (value && slider_drag && touch_row==int(row) && event.held) {
         const float span=slider_width(page);
         const float fraction=std::clamp((x-slider_left)/span,0.f,1.f);
-        const unsigned next=page==Page::controls?16+unsigned(std::round(fraction*12))*8:
+        const unsigned next=page==Page::system?unsigned(std::round(fraction*6)):page==Page::controls?16+unsigned(std::round(fraction*12))*8:
             unsigned(std::round(fraction*20))*5;
         if (*value!=next || (page==Page::audio && row==0 && settings.mute)) {
             *value=next;
@@ -773,6 +1391,10 @@ Action Menu::touch(const front::TouchEvent& event) {
     if (footer(2).contains(event.point) && (page==Page::save || page==Page::load)) return input(SCE_CTRL_SQUARE);
     if (footer(0).contains(event.point) && page!=Page::credits) return input(SCE_CTRL_CROSS);
     if (hit<0 || hit!=touch_row) return Action::none;
+    if (page==Page::confirm && mapping_dialog==MappingDialog::capture && hit==1) {
+        finish_mapping(false);
+        return Action::none;
+    }
     if (slider_drag) { slider_drag=false; return Action::none; }
     return input(SCE_CTRL_CROSS);
 }
