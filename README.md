@@ -1,10 +1,12 @@
 # Mother 3
 
-Mother 3 v2.1 is a standalone PlayStation Vita application for the English v1.3a fan translation. It uses gpSP's ARM dynarec and runs independently of RetroArch. This release includes the approved startup video, menu music, sound effects, LiveArea artwork and precompiled display shaders.
+Mother 3 v2.1.1 is a standalone PlayStation Vita application for the English v1.3a fan translation. It uses gpSP's ARM dynarec and runs independently of RetroArch. This release includes the approved startup video, menu music, sound effects, LiveArea artwork and precompiled display shaders.
+
+This maintenance update corrects the Chapter 6 sunflower sky, improves scenery continuity, and keeps cinematic borders stable during normal exploration.
 
 ## Installation and upgrading
 
-1. Install `Mother-3-v2.1.vpk` with VitaShell. The ARM dynarec requires unsafe homebrew permission.
+1. Install `Mother-3-v2.1.1.vpk` with VitaShell. The ARM dynarec requires unsafe homebrew permission.
 2. Apply the [English v1.3a translation](https://github.com/Lorenzooone/M3_Eng_1_3) to your own Japanese MOTHER 3 ROM. Rename the patched file `mother3.gba` (32 MiB, CRC32 `E73B0F7D`).
 3. Copy it and your own `gba_bios.bin` (16 KiB, CRC32 `81977335`) into `ux0:data/mother3/`.
 4. Launch **Mother 3**. No RetroArch installation or PC preparation is required.
@@ -84,4 +86,4 @@ Normal and Enhanced modes, fullscreen and 3x scaling, Integrated and Overlay men
 - Suspend checkpointing is best-effort. Keep normal in-game saves and backups.
 - Automatic diagnostics are written to `ux0:data/mother3/gpsp-native.log`.
 
-See the [v2.1 release notes](RELEASE_NOTES_v2.1.md), [build instructions](gpsp-native/README.md), [credits](CREDITS.md) and [GPL-2.0 license](COPYING). The release includes the matching corresponding-source archive. Included media and artwork retain their respective authors' rights; their inclusion does not relicense them under the GPL.
+See the [v2.1.1 release notes](RELEASE_NOTES_v2.1.1.md), [build instructions](gpsp-native/README.md), [credits](CREDITS.md) and [GPL-2.0 license](COPYING). The release includes the matching corresponding-source archive. Included media and artwork retain their respective authors' rights; their inclusion does not relicense them under the GPL.

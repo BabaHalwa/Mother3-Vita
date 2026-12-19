@@ -1,6 +1,6 @@
-# Mother 3 v2.1 — build and source notes
+# Mother 3 v2.1.1 — build and source notes
 
-The frontend, integration and logging helper are GPL-2.0-only. gpSP is pinned to `6d362f608b1ea758062c8a0720f921946229ecf6`; libvita2d is pinned to `a8f15ab09d5233f0a4e4ad0e8f6ade0da888cbed`. Dependencies are bundled in the corresponding-source archive. Distribute that archive alongside the VPK. See [installation and controls](../README.md), [release notes](../RELEASE_NOTES_v2.1.md) and [credits](../CREDITS.md).
+The frontend, integration and logging helper are GPL-2.0-only. gpSP is pinned to `6d362f608b1ea758062c8a0720f921946229ecf6`; libvita2d is pinned to `a8f15ab09d5233f0a4e4ad0e8f6ade0da888cbed`. Dependencies are bundled in the corresponding-source archive. Distribute that archive alongside the VPK. See [installation and controls](../README.md), [release notes](../RELEASE_NOTES_v2.1.1.md) and [credits](../CREDITS.md).
 
 ## Building the release archive under WSL
 
@@ -12,7 +12,7 @@ export PATH="$VITASDK/bin:$PATH"
 bash gpsp-native/build.sh --wide
 ```
 
-The script uses at most two compilation jobs, the Vita ARM dynarec and the original GBA clock. It builds `build-gpsp-wide/mother3-gpsp-wide.vpk` with title **Mother 3**, title ID `M3VT00007` and APP_VER `02.10`; `build-gpsp-wide/mother3-gpsp` is its matching ELF. No ROM or BIOS is needed to compile the application. The archive includes zlib 1.4 source, its Vita patch and the VitaSDK package recipe under `third-party/zlib-vita/`.
+The script uses at most two compilation jobs, the Vita ARM dynarec and the original GBA clock. It builds `build-gpsp-wide/mother3-gpsp-wide.vpk` with title **Mother 3**, title ID `M3VT00007` and APP_VER `02.11`; `build-gpsp-wide/mother3-gpsp` is its matching ELF. No ROM or BIOS is needed to compile the application. The archive includes zlib 1.4 source, its Vita patch and the VitaSDK package recipe under `third-party/zlib-vita/`.
 
 The release archive's `release-assets/` contains the approved runtime media, LiveArea assets and the exact numbered Cg/GXP shaders used in the release. `build.sh` automatically selects these assets. They retain their respective authors' rights, as described in CREDITS.md. ROMs, BIOS files, saves, logs and crash dumps are excluded.
 

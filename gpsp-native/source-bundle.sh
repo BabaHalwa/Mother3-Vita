@@ -14,7 +14,7 @@ git -C audit-src/gpsp-hybrid archive "$revision" | tar -x -C "$staging/audit-src
 printf '%s\n' "$revision" > "$staging/audit-src/gpsp-hybrid/REVISION"
 git -C audit-src/libvita2d archive "$vita2d_revision" | tar -x -C "$staging/audit-src/libvita2d" --exclude=sample
 cp -a gpsp-native "$staging/"
-cp COPYING README.md CREDITS.md RELEASE_NOTES_v2.1.md "$staging/"
+cp COPYING README.md CREDITS.md RELEASE_NOTES_v2.1.md RELEASE_NOTES_v2.1.1.md "$staging/"
 cp src/vita/logging.h "$staging/src/vita/"
 if [[ ${ZLIB_VITA_SOURCE:-} ]]; then
     mkdir -p "$staging/third-party/zlib-vita"
