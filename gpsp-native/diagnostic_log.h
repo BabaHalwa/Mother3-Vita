@@ -40,7 +40,7 @@ public:
         add("diagnostics=%s context=%s\n",enabled?"on":"off",menu?"menu":"gameplay");
     }
     void add(const char* format,...) __attribute__((format(printf,2,3))){
-        if(used_>=sizeof data_-256){++lost_;return;}
+        if(used_>=sizeof data_-512){++lost_;return;}
         va_list args;va_start(args,format);
         const int n=std::vsnprintf(data_+used_,sizeof data_-used_,format,args);va_end(args);
         if(n>0)used_+=std::min(std::size_t(n),sizeof data_-used_-1);

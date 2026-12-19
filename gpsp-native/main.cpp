@@ -380,24 +380,36 @@ void video(const void* pixels, unsigned w, unsigned h, std::size_t pitch) {
     auto* target = texture;
 #ifdef GPSP_WIDESCREEN
     const bool use_canvas = wide_texture != nullptr;
+    const float previous_border=cinematic.width();
     const auto signal = m3wide::cinematic_signal(pixels!=nullptr);
     if (use_canvas) cinematic.update(signal, sceKernelGetProcessTimeWide(), display_mode == m3wide::Mode::enhanced,
                                     menu.settings.borders,pixels!=nullptr);
 #endif
 #ifdef GPSP_WIDESCREEN
-    if(menu.settings.diagnostics){
+    // Event-only tracing is automatic in this local diagnostic build.
+    {
         const auto state=m3wide::render_debug();
         const unsigned flags=unsigned(state.eligible)|(unsigned(state.margins_valid)<<1)|
             (unsigned(state.sunflower)<<2)|(unsigned(signal.ready)<<3)|(unsigned(signal.cue)<<4)|
-            (unsigned(signal.pause)<<5)|(unsigned(signal.battle)<<6)|(unsigned(signal.immediate)<<7);
-        const unsigned border=unsigned(cinematic.width()*4+.5f);
-        static unsigned previous_flags=~0u,previous_border=~0u,previous_map=~0u,previous_mode=~0u;
-        if(flags!=previous_flags || border!=previous_border || state.map!=previous_map || state.mode!=previous_mode){
-            diagnostic_events.add("wide_change frame=%u map=%04x mode=%u engine=%u eligible=%u border_px=%.2f scene=%s margins_valid=%u scanlines=%u layers=%x warnings=%x sunflower=%u ready=%u cue=%u pause=%u battle=%u immediate=%u\n",
-                wide_frame_clock,state.map,state.mode,state.engine,unsigned(state.eligible),cinematic.width(),state.scene,
-                unsigned(state.margins_valid),m3wide::gpsp_wide_scanlines,state.layers,state.warnings,unsigned(state.sunflower),
-                unsigned(signal.ready),unsigned(signal.cue),unsigned(signal.pause),unsigned(signal.battle),unsigned(signal.immediate));
-            previous_flags=flags;previous_border=border;previous_map=state.map;previous_mode=state.mode;
+            (unsigned(signal.pause)<<5)|(unsigned(signal.battle)<<6)|(unsigned(signal.immediate)<<7)|
+            (unsigned(signal.scripted)<<8)|(unsigned(signal.exploration)<<9)|(unsigned(signal.playable)<<10)|
+            (unsigned(state.camera_snap)<<11)|(unsigned(state.mixed_frame)<<12)|(unsigned(state.room_current)<<13)|
+            (unsigned(state.uses_field)<<14)|(unsigned(cinematic.closing())<<15)|(unsigned(signal.render_gap)<<16);
+        const unsigned endpoint=cinematic.width()==0?0:cinematic.width()==float(m3wide::margin)?2:1;
+        static unsigned previous_flags=~0u,previous_endpoint=~0u,previous_map=~0u,previous_mode=~0u,previous_pending=0,previous_epoch=~0u;
+        static const char* previous_reason="";
+        const bool policy_changed=((flags^previous_flags)&(1u<<15)) || endpoint!=previous_endpoint ||
+            state.map!=previous_map || state.mode!=previous_mode || state.room_epoch!=previous_epoch ||
+            std::strcmp(previous_reason,cinematic.reason());
+        if(policy_changed || (pixels && (flags!=previous_flags || state.empty_pending!=previous_pending))){
+            diagnostic_events.add("border_event frame=%u map=%04x game=%u engine=%u motion=%s target=%s reason=%s border=%.2f->%.2f eligible=%u ready=%u gap=%u cue=%u scripted=%u explore=%u playable=%u immediate=%u camera_snap=%u uses_field=%u mixed=%u epochs=%u/%u scanlines=%u layers=%x required=%x pending_empty=%x margins_valid=%u sunflower=%u pause=%u battle=%u rendered=%u\n",
+                wide_frame_clock,state.map,state.mode,state.engine,cinematic.width()>previous_border?"closing":cinematic.width()<previous_border?"opening":"hold",cinematic.closing()?"native":"wide",cinematic.reason(),
+                previous_border,cinematic.width(),unsigned(state.eligible),unsigned(signal.ready),unsigned(signal.render_gap),
+                unsigned(signal.cue),unsigned(signal.scripted),unsigned(signal.exploration),unsigned(signal.playable),unsigned(signal.immediate),
+                unsigned(state.camera_snap),unsigned(state.uses_field),unsigned(state.mixed_frame),state.frame_epoch,state.room_epoch,
+                m3wide::gpsp_wide_scanlines,state.layers,(io_registers[0]>>8)&14,state.empty_pending,unsigned(state.margins_valid),unsigned(state.sunflower),unsigned(signal.pause),unsigned(signal.battle),unsigned(pixels!=nullptr));
+            previous_flags=flags;previous_endpoint=endpoint;previous_map=state.map;previous_mode=state.mode;
+            previous_pending=state.empty_pending;previous_reason=cinematic.reason();previous_epoch=state.room_epoch;
         }
     }
 #endif
@@ -886,7 +898,7 @@ void startup_resume() {
 void play() {
     front::start_touch();
     storage.start();
-    diagnostic_events.add("build=widescreen-isolation-2286bb5 bounded_diagnostics=1 storage_thread=%08x\n",unsigned(storage.thread));
+    diagnostic_events.add("build=border-policy-fix bounded_diagnostics=1 storage_thread=%08x\n",unsigned(storage.thread));
     storage.job.state.resize(retro_serialize_size());
     bool slots_scanned=false;
     if (!menu.init()) vita::startup_checkpoint("quick menu font unavailable");
@@ -1153,6 +1165,9 @@ void play() {
                     const auto debug=m3wide::render_debug();
                     output->print("wide_state eligible=%u border_px=%.2f scene=%s map=%04x margins_valid=%u layers=%x sunflower=%u\n",
                         unsigned(debug.eligible),cinematic.width(),debug.scene,debug.map,unsigned(debug.margins_valid),debug.layers,unsigned(debug.sunflower));
+                    output->print("border_policy target=%s reason=%s uses_field=%u mixed=%u camera_snap=%u epochs=%u/%u pending_empty=%x\n",
+                        cinematic.closing()?"native":"wide",cinematic.reason(),unsigned(debug.uses_field),unsigned(debug.mixed_frame),
+                        unsigned(debug.camera_snap),debug.frame_epoch,debug.room_epoch,debug.empty_pending);
                     m3wide::log_forced(output, extended_frames, extra_ppu_us, widescreen_us);
                     extended_frames = extra_ppu_us = widescreen_us = measured_frames = 0;
                     m3wide::log_actors(output);

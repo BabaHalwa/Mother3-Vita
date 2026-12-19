@@ -221,13 +221,15 @@ struct FieldRow {
     unsigned map = 0, address = 0, graphics = 0, control = 0;
     unsigned seen_y = 160;
     int stream_left = 0, stream_top = 0;
-    unsigned origin = 0, fine = 0, flags = 0, epoch = 0;
+    unsigned origin = 0, fine = 0, flags = 0, dirty = 0, epoch = 0;
 };
 std::array<FieldRow, 4> rows;
 unsigned warnings, interval_warnings, ppu_frames;
 struct ActorCounts { unsigned plain, looping, rejected, admitted; } actors{};
 bool uses_field, centered_ui;
 unsigned validated_fields;
+unsigned empty_pending_fields;
+bool signal_camera_snap;
 unsigned sky_reveal;
 std::array<std::uint8_t, wide_width> sky_coordinates{};
 bool scripted_cue, camera_snap, mixed_room_frame;
@@ -235,7 +237,7 @@ unsigned room_epoch, frame_epoch, frame_room;
 unsigned map_id;
 const char* scene = "ppu-tiled";
 
-FieldRow field_row(Memory memory, unsigned bg, unsigned y) {
+FieldRow field_row(Memory memory, unsigned bg, unsigned y, const FieldRow* preceding = nullptr) {
     FieldRow row{};
     row.y = y;
     if (!bg || (memory.io[0] & 7) || battle(memory) || mixed_room_frame) return row;
@@ -318,10 +320,43 @@ FieldRow field_row(Memory memory, unsigned bg, unsigned y) {
     // Accept its streamed origin when the live field layout and graphics map
     // agree. Requiring a visible feature delays drawing it until it enters
     // the original viewport.
-    const bool empty_field = !score[1] && field_tilemaps(memory) &&
-        !word(memory.ewram + bg_dirty + 2 * bg) &&
+    const unsigned dirty = word(memory.ewram + bg_dirty + 2 * bg);
+    const auto scroll_delta = [](int live, int anchor) { return int(unsigned(live - anchor + 256) & 511) - 256; };
+    // Carry a coordinate proof, not rendered pixels, across the streamer's
+    // mid-scanout coarse/fine update. The complete logical map, definitions,
+    // room epoch and hardware projection must still describe the same source.
+    const bool continuous_origin = preceding && preceding->y < height && preceding->definitions == definitions &&
+        preceding->map == frame_room && preceding->epoch == room_epoch &&
+        preceding->address == address && preceding->graphics == pointer(memory.ewram + graphics_pointer) &&
+        (preceding->control & 0xffff) == control && preceding->layer.cells == layer.cells &&
+        preceding->layer.columns == layer.columns && preceding->layer.rows == layer.rows &&
+        preceding->layer.loop_x == layer.loop_x && preceding->layer.loop_y == layer.loop_y &&
+        preceding->layer.independent_x == layer.independent_x && preceding->layer.independent_y == layer.independent_y &&
+        preceding->layer.world_x + scroll_delta(layer.hofs, preceding->layer.hofs) == layer.world_x &&
+        preceding->layer.world_y + scroll_delta(layer.vofs, preceding->layer.vofs) == layer.world_y;
+    // The streamer can set dirty=1 during visible scanlines while crossing a
+    // metatile boundary. Without an existing coordinate proof, require current
+    // logical data to prove the viewport AND margins empty, with a metatile
+    // guard on both sides of a possible carry. Neither path reuses pixels.
+    const auto pending_empty = [&] {
+        if (score[1] || dirty != 1) return false;
+        if (std::any_of(memory.vram + layer.characters, memory.vram + layer.characters + 32,
+                        [](auto value) { return value != 0; })) return false;
+        constexpr int guard = 16;
+        const int first_x = layer.world_x - int(margin) - guard;
+        const int last_x = layer.world_x + int(native_width + margin) + guard;
+        const int first_y = layer.world_y - guard, last_y = layer.world_y + int(height) + guard;
+        for (int y = first_y; y < last_y; y += 8 - (unsigned(y) & 7))
+            for (int x = first_x; x < last_x; x += 8 - (unsigned(x) & 7))
+                if (text_entry(layer, definitions, x, y) > 0) return false;
+        return true;
+    };
+    const bool empty_field_layout = !score[1] && field_tilemaps(memory) &&
         word(memory.ewram + map_number) == frame_room &&
         ((control >> 8) & 31) == 12 + bg && (scroll[0x35] & 1);
+    const bool safe_pending = empty_field_layout && dirty == 1 && (continuous_origin || pending_empty());
+    const bool empty_field = empty_field_layout && (!dirty || safe_pending);
+    if (safe_pending) empty_pending_fields |= 1u << bg;
     if (!empty_field && (!score[0] || score[0] != score[1])) {
         if (score[1]) warnings |= unsure_map | mismatch;
         return row;
@@ -367,6 +402,7 @@ extern "C" void gpsp_wide_begin() {
     warnings = 0;
     uses_field = false;
     validated_fields = 0;
+    empty_pending_fields = 0;
     const auto memory = live_memory();
     centered_ui = dedicated_ui(memory);
     frame_epoch = room_epoch;
@@ -460,13 +496,14 @@ extern "C" void gpsp_wide_text(unsigned bg, int start, unsigned y, unsigned coun
             (unsigned(scroll[0x35]) << 16) | (unsigned(memory.ewram[map_scroll_flags]) << 24) : 0;
         const unsigned address = bg ? pointer(memory.ewram + layer_pointers + (bg - 1) * 4) : 0;
         const unsigned graphics = pointer(memory.ewram + graphics_pointer);
+        const unsigned dirty = bg ? word(memory.ewram + bg_dirty + 2 * bg) : 0;
         const unsigned layout = control | ((memory.io[0] & 7u) << 16) | (unsigned(battle(memory)) << 19);
         const auto hw = background(memory, bg);
         if (row.y == height || row.map != id || row.address != address || row.graphics != graphics ||
-            row.control != layout || row.origin != origin || row.fine != fine || row.flags != flags || row.epoch != room_epoch ||
+            row.control != layout || row.origin != origin || row.fine != fine || row.flags != flags || row.dirty != dirty || row.epoch != room_epoch ||
             (!row.definitions && y == 80)) {
             validated_fields &= ~(1u << bg);
-            row = field_row(memory, bg, y);
+            row = field_row(memory, bg, y, &row);
             row.map = id;
             row.address = address;
             row.graphics = graphics;
@@ -474,6 +511,7 @@ extern "C" void gpsp_wide_text(unsigned bg, int start, unsigned y, unsigned coun
             row.origin = origin;
             row.fine = fine;
             row.flags = flags;
+            row.dirty = dirty;
             row.epoch = room_epoch;
         }
         row.hardware = hw;
@@ -680,24 +718,24 @@ CinematicSignal cinematic_signal(bool rendered) {
     const bool scripted = !in_battle && !pause && mode == 1;
     const CinematicSignal result{scripted, !in_battle && !pause &&
         (scripted_cue || (scripted && (ewram[game_mode + 1] & 16))),
-        !in_battle && (native_scene || (!pause && camera_snap) || (!rendered && field && !room_current) ||
-            (!pause && field && !room_current && gpsp_wide_scanlines)),
+        !in_battle && (native_scene || (!pause && camera_snap)),
         overworld && mode == 0, ready, startup,
-        ready && ((overworld && field_ready && (mode == 0 || mode == 1)) ||
-                  (in_battle && battle(memory) && !(memory.io[0] & 128))), pause, in_battle};
+        (overworld && field && (mode == 0 || mode == 1)) ||
+            (in_battle && battle(memory) && !(memory.io[0] & 128)), pause, in_battle,
+        field && (!room_current || (rendered && !field_ready))};
+    signal_camera_snap = camera_snap;
     scripted_cue = camera_snap = false;
     return result;
 }
 
 void CinematicBorders::update(CinematicSignal signal, std::uint64_t now, bool enhanced, bool animate, bool rendered) {
-    if (rendered) can_reveal_=signal.ready;
-    else {
-        if (signal.startup || signal.immediate) can_reveal_=false;
-        signal.ready=can_reveal_;
-    }
+    if (signal.startup || signal.immediate || signal.render_gap) can_reveal_=false;
+    else if (rendered) can_reveal_=signal.ready;
+    if (!rendered) signal.ready=can_reveal_;
     const unsigned elapsed = !animate && enhanced && !signal.pause && (signal.cue || latched_) ? duration : last_ ? std::min<std::uint64_t>(now - last_, duration) : 0;
     last_ = now;
     if (signal.startup) {
+        reason_ = "startup";
         position_ = duration;
         closing_ = true;
         started_ = paused_ = latched_ = false;
@@ -706,6 +744,7 @@ void CinematicBorders::update(CinematicSignal signal, std::uint64_t now, bool en
     }
     started_ |= signal.playable;
     if (signal.battle) {
+        reason_ = enhanced ? "battle" : "manual-normal";
         latched_ = paused_ = false;
         closing_ = !enhanced;
         exploration_frames_ = 0;
@@ -718,25 +757,32 @@ void CinematicBorders::update(CinematicSignal signal, std::uint64_t now, bool en
     else if (latched_ && ++exploration_frames_ >= 6) latched_ = false;
 
     if (signal.pause) {
+        reason_ = "pause-menu";
         paused_ = closing_ = true;
         if (started_) position_ = std::min(duration, position_ + elapsed);
         return;
     }
     if (paused_ && !signal.playable && !signal.immediate) {
+        reason_ = "menu-exit-prepare";
         closing_ = false;
         return;
     }
     paused_ = false;
     closing_ = !enhanced || latched_ || signal.immediate;
+    reason_ = !enhanced ? "manual-normal" : signal.immediate ? "native-policy" :
+        latched_ ? "cinematic-cue" : signal.exploration ? "exploration" : "dialogue-or-gameplay";
     if (!started_) {
         position_ = duration;
         closing_ = !enhanced || signal.immediate;
         return;
     }
-    if (signal.immediate || (closing_ && !signal.ready)) position_ = duration;
+    if (signal.immediate) position_ = duration;
     else if (closing_) position_ = std::min(duration, position_ + elapsed);
     else if (signal.ready) position_ -= std::min(position_, elapsed);
-    else position_ = duration;
+    // Readiness gates revealing new scenery; it never requests a new aspect
+    // ratio. Keep the current position and keep preparing current-frame data.
+    // Startup, native scenes, menus and verified cinematic cues still close.
+    else reason_ = position_ ? "awaiting-margins" : "render-gap-hold";
 }
 
 float CinematicBorders::width() const {
@@ -755,7 +801,9 @@ RenderDebug render_debug() {
         memory.io[0] & 7 ? "affine-bitmap" : "ppu-tiled";
     return {word(ewram + map_number), ewram[game_mode], ewram[engine_mode], gpsp_wide_scanlines == height ? validated_fields : 0,
             warnings, kind, bool(gpsp_wide_enabled), valid,
-            sky_reveal && gpsp_wide_enabled && sunflower_sky_layout()};
+            sky_reveal && gpsp_wide_enabled && sunflower_sky_layout(),
+            uses_field, mixed_room_frame, signal_camera_snap, current,
+            room_epoch, frame_epoch, empty_pending_fields};
 }
 
 void log_forced(diagnostic::Buffer* output, unsigned long long frames, unsigned long long scanline_us, unsigned long long frontend_us) {

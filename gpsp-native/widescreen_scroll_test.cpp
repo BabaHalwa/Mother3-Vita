@@ -77,5 +77,24 @@ int main() {
     assert(std::all_of(rejected.begin(),rejected.end(),[](auto v){return v==0;}));
     setup(0); put(ewram+0x5c66,0xffff);
     assert(!ready());
+    // A streamer updates coarse/fine metadata during scanout, before it
+    // clears dirty. Continue a proven world origin and read CURRENT texels.
+    setup(0);
+    std::fill_n(ewram+0x10000,48*32*2,0);
+    std::fill_n(vram+13*2048,2048,0);
+    put(ewram+0x10000+2*16,1|(5<<10)); // Scenery outside native X=240.
+    auto before=strip(1,240);assert(before[16]==81);
+    put(ewram+0xb4b0,65535);put(ewram+0xb4b8,15);
+    put(ewram+0x18cba,1);
+    std::fill_n(vram+32,32,0x22);
+    std::array<std::uint8_t,22> live{};
+    gpsp_wide_text(1,240,1,22,live.data());
+    assert(live[16]==82); // New palette index: no retained old margin pixels.
+    assert(ready() && (m3wide::render_debug().empty_pending&2));
+    // Proofs never cross frames or permit a changed/untrusted source.
+    gpsp_wide_begin();assert(!ready());
+    put(ewram+0x18cba,0);gpsp_wide_begin();assert(ready());
+    put(ewram+0x5c5e,0xffff);gpsp_wide_begin();assert(!ready());
     puts("Map wrap, independent coarse scroll/256px repeat, 16 fine phases, all-layer validation and bounds passed");
+    puts("Pending empty foreground: same-frame coordinate proof, fresh pixels, frame/source invalidation passed");
 }

@@ -50,6 +50,7 @@ struct CinematicSignal {
     bool playable = false;
     bool pause = false;
     bool battle = false;
+    bool render_gap = false;
 };
 
 CinematicSignal cinematic_signal(bool rendered=true);
@@ -64,6 +65,8 @@ struct RenderDebug {
     unsigned map, mode, engine, layers, warnings;
     const char* scene;
     bool eligible, margins_valid, sunflower;
+    bool uses_field, mixed_frame, camera_snap, room_current;
+    unsigned room_epoch, frame_epoch, empty_pending;
 };
 RenderDebug render_debug();
 
@@ -73,6 +76,8 @@ public:
                 bool rendered = true);
     bool prepare_margins() const { return position_ < duration || !closing_; }
     float width() const;
+    bool closing() const { return closing_; }
+    const char* reason() const { return reason_; }
 
 private:
     static constexpr unsigned duration = 350000;
@@ -84,6 +89,7 @@ private:
     bool started_ = false;
     bool paused_ = false;
     bool can_reveal_ = false;
+    const char* reason_ = "startup";
 };
 
 class Presentation {
