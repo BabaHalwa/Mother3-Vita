@@ -1,6 +1,6 @@
-# Mother 3 v2.2 — build and source notes
+# Mother 3 v2.3 — build and source notes
 
-The frontend, integration and logging helper are GPL-2.0-only. gpSP is pinned to `6d362f608b1ea758062c8a0720f921946229ecf6`; libvita2d is pinned to `a8f15ab09d5233f0a4e4ad0e8f6ade0da888cbed`. Dependencies are bundled in the corresponding-source archive. Distribute that archive alongside the VPK. See [installation and controls](../README.md), [release notes](../RELEASE_NOTES_v2.2.md) and [credits](../CREDITS.md).
+The frontend, integration and logging helper are GPL-2.0-only. gpSP is pinned to `6d362f608b1ea758062c8a0720f921946229ecf6`; libvita2d is pinned to `a8f15ab09d5233f0a4e4ad0e8f6ade0da888cbed`. Dependencies are bundled in the corresponding-source archive. Distribute that archive alongside the VPK. See [installation and controls](../README.md), [release notes](../RELEASE_NOTES_v2.3.md) and [credits](../CREDITS.md).
 
 ## Building the release archive under WSL
 
@@ -12,15 +12,15 @@ export PATH="$VITASDK/bin:$PATH"
 bash gpsp-native/build.sh --wide
 ```
 
-The script uses at most two compilation jobs, the Vita ARM dynarec and the original GBA clock. It builds `build-gpsp-wide/mother3-gpsp-wide.vpk` with title **Mother 3**, title ID `M3VT00007` and APP_VER `02.11`; `build-gpsp-wide/mother3-gpsp` is its matching ELF. No ROM or BIOS is needed to compile the application. The archive includes zlib 1.4 source, its Vita patch and the VitaSDK package recipe under `third-party/zlib-vita/`.
+The script uses at most two compilation jobs, the Vita ARM dynarec and the original GBA clock. It builds `build-gpsp-wide/mother3-gpsp-wide.vpk` with title **Mother 3**, title ID `M3VT00007` and APP_VER `02.30`; `build-gpsp-wide/mother3-gpsp` is its matching ELF. No ROM or BIOS is needed to compile the application. The archive includes zlib 1.4 source, its Vita patch and the VitaSDK package recipe under `third-party/zlib-vita/`.
 
 The release archive's `release-assets/` contains the approved runtime media, LiveArea assets and the exact numbered Cg/GXP shaders used in the release. `build.sh` automatically selects these assets. They retain their respective authors' rights, as described in CREDITS.md. ROMs, BIOS files, saves, logs and crash dumps are excluded.
 
-For a source-only Git checkout, `build.sh` retrieves the pinned dependencies if absent. Set `GPSP_PRIVATE_MEDIA_DIR`, `GPSP_PRIVATE_LIVEAREA_DIR` and `GPSP_SHADER_DIR` to your own prepared runtime directories. A media-directory CREDITS.md overrides packaged credits. Keep license purchase codes and other private records out of it. `prepare_media.sh` prepares user-supplied media using FFmpeg/FFprobe; it is not required when using the bundled runtime assets. The font atlas and its Fredoka/Pixelify Sans font sources and OFL notices are included in `fonts/`.
+For a source-only Git checkout, `build.sh` retrieves the pinned dependencies if absent. Set `GPSP_PRIVATE_MEDIA_DIR`, `GPSP_PRIVATE_LIVEAREA_DIR` and `GPSP_SHADER_DIR` to your own prepared runtime directories. The repository-root CREDITS.md supplies the packaged credits. Keep license purchase codes and other private records out of it. `prepare_media.sh` prepares user-supplied media using FFmpeg/FFprobe; it is not required when using the bundled runtime assets. The font atlas and its Fredoka/Pixelify Sans font sources and OFL notices are included in `fonts/`.
 
 ## Shaders and licenses
 
-Precompiled shader programs require no extra dependency for building or running the release. Their exact corresponding sources are `release-assets/shaders/0.cg` through `7.cg`. `shaders/prepare.py` generates adaptations from the pinned references listed in CREDITS.md. To recompile modified Cg sources, use an external Vita-compatible offline compiler, for example `shacc --fragment input.cg output.gxp`, then set `GPSP_SHADER_DIR` to the output directory. Proprietary platform compiler modules are not included. Shader author notices appear in the Cg sources and `licenses/shaders.txt`.
+Precompiled shader programs require no extra dependency for building or running the release. Their exact corresponding sources are `release-assets/shaders/0.cg` through `4.cg`. `shaders/prepare.py` generates adaptations from the pinned references listed in CREDITS.md. To recompile modified Cg sources, use an external Vita-compatible offline compiler, for example `shacc --fragment input.cg output.gxp`, then set `GPSP_SHADER_DIR` to the output directory. Proprietary platform compiler modules are not included. Shader author notices appear in the Cg sources and `licenses/shaders.txt`.
 
 ## Runtime and safety
 
@@ -46,3 +46,9 @@ See [the compatibility matrix](MULTILINGUAL_COMPATIBILITY.md) and `rom_manifest.
 The original `fonts/strawberry.bin` remains byte-identical. To edit translations, change `locales/catalog.json`, run its generator, then run `fonts/bake_unicode.py` with Pillow and fontTools installed. The shipped `fonts/unicode.bin` is already baked, validated and requires no user-side font dependencies. DejaVu Sans supplements missing glyphs with its license retained.
 
 Host test entry points are `rom_identity_test.cpp`, `localization_test.cpp`, `variant_storage_test.cpp` and `variant_runtime_test.cpp`. Link the latter against a prepared host gpSP build; pass a ROM and its own private raw state. Use the existing POSIX Vita I/O and drawing adapters for frontend tests. Private local scripts/results are under `build-gpsp-wide/multilingual/` and `private/multilingual/`; neither fixtures nor ROMs are source-distribution inputs.
+
+## Christmas interface update
+
+The HQ warning uses `fonts/notice.bin`, prebaked by `fonts/bake_notice.py` from the bundled licensed fonts. Regular body text, emphasis and an oblique signature are available in every supported interface language. The shipped atlas requires no extra runtime dependency; Pillow/fontTools are needed only to regenerate it.
+
+The sound choice is an appended settings byte: old files retain their preferences and default to Original. Original confirmations use the existing `yes.pcm`; Alternate uses `confirm.pcm`. The choice travels atomically with its audio event so previews cannot race against a preference change. Navigation audio and device-buffer ownership remain unchanged. `confirmation_sound_test.cpp` covers migration, controller/touch previews, persistence and invalid-field recovery; `hq_warning_test.cpp` covers the localized startup dialog and credits scrolling.

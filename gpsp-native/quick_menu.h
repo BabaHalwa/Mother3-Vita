@@ -35,6 +35,7 @@ struct Settings {
     std::uint8_t gpu_boost=0; // Ask / Automatic / Off; appended for migration.
     std::uint8_t language=0; // Automatic ROM / eight manual language overrides.
     std::array<std::uint8_t,8> language_choices{}; // 0 unseen, 1 English, 2 native; shared by Standard/HQ.
+    std::uint8_t confirmation_sound=0; // Original yes / Alternate confirm; append-only migration.
     bool needs_language_choice(unsigned detected) const { return detected>0 && detected<8 && !language_choices[detected]; }
     unsigned interface_language(unsigned detected) const { return language?language:detected<8 && language_choices[detected]==1?1:0; }
     bool valid() const;
@@ -69,6 +70,11 @@ public:
     void show_resume();
     bool show_language_choice();
     bool showing_language_choice() const;
+    bool show_hq_warning();
+    bool showing_hq_warning() const;
+    float hq_warning_buttons() const;
+    Action hq_warning_input(unsigned raw,const front::TouchEvent& event);
+    void reset_hq_warning_input() { hq_armed=false; }
     bool showing_resume() const;
     bool dirty=false;
     bool busy=false;
@@ -135,6 +141,12 @@ private:
     Tween language_animation;
     unsigned language_stage=0,language_row=1;
     std::uint64_t language_message_end=0;
+    Tween hq_animation;
+    bool hq_prompt=false,hq_seen=false,hq_armed=false;
+    unsigned hq_row=0,hq_previous=0;
+    void draw_hq_warning() const;
+    float warning_paragraph(float y,const char* key,unsigned color,unsigned face=0,bool draw=true,float x=88,float width=784,float scale=1,bool credits=false) const;
+    float credit_note_height() const;
     Tween editor_animation,layout_animation,icon_selection,icon_row;
     unsigned editor_zone=0,editor_gesture=1,editor_action=0,editor_section=0,old_layout=0;
     bool editor_testing=false;
@@ -167,6 +179,7 @@ private:
     const char* current_status=nullptr;
     vita2d_texture* atlas=nullptr;
     vita2d_texture* unicode_atlas=nullptr;
+    vita2d_texture* notice_atlas=nullptr;
     vita2d_texture* gradient=nullptr;
     vita2d_texture* card=nullptr;
     vita2d_texture* icons=nullptr;
@@ -174,6 +187,12 @@ private:
     std::array<std::array<Glyph,95>,7> glyphs{};
     std::vector<std::uint32_t> unicode_codes;
     std::array<std::vector<Glyph>,7> unicode_glyphs;
+    std::vector<std::uint32_t> notice_codes;
+    std::array<std::vector<Glyph>,3> notice_glyphs;
+    bool load_notice();
+    const Glyph& notice_glyph(unsigned face,std::uint32_t code) const;
+    float notice_measure(unsigned face,const char* value) const;
+    void notice_text(unsigned face,float x,float y,unsigned color,const char* value,bool right=false,float scale=1) const;
     enum Face { title, heading, label, compact, small, metadata, number };
     bool load_unicode();
     const Glyph& glyph(Face face,std::uint32_t code) const;

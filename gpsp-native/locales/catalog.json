@@ -199,7 +199,7 @@
   },
   {
     "key": "audio",
-    "en": "Audio",
+    "en": "Sound",
     "es": "Sonido",
     "fr": "Audio",
     "de": "Audio",
@@ -2781,5 +2781,115 @@
     "it": "Menu rapido > Sistema > Lingua",
     "pl": "Szybkie menu > System > Język",
     "ru": "Быстрое меню > Система > Язык"
+  },
+  {
+    "key": "hq_audio_detected",
+    "en": "HQ Audio detected",
+    "es": "HQ Audio detectado",
+    "fr": "HQ Audio détecté",
+    "de": "HQ Audio erkannt",
+    "pt-BR": "HQ Audio detectado",
+    "it": "HQ Audio rilevato",
+    "pl": "Wykryto HQ Audio",
+    "ru": "Обнаружен HQ Audio"
+  },
+  {
+    "key": "hq_audio_performance",
+    "en": "Hey look, I tried my best to get HQ Audio running smoothly, but unfortunately, I genuinely couldn't achieve satisfactory performance on the Vita.",
+    "es": "Mira, hice todo lo posible por que HQ Audio funcionara con fluidez, pero, por desgracia, de verdad no logré un rendimiento satisfactorio en Vita.",
+    "fr": "Écoute, j’ai fait de mon mieux pour faire fonctionner HQ Audio de façon fluide, mais je n’ai vraiment pas réussi à obtenir des performances satisfaisantes sur Vita.",
+    "de": "Also, ich habe wirklich mein Bestes gegeben, um HQ Audio flüssig zum Laufen zu bringen. Leider habe ich auf der Vita einfach keine zufriedenstellende Leistung erreicht.",
+    "pt-BR": "Olha, fiz o possível para que o HQ Audio funcionasse bem, mas infelizmente eu realmente não consegui um desempenho satisfatório no Vita.",
+    "it": "Senti, ho fatto del mio meglio per rendere HQ Audio fluido, ma purtroppo non sono proprio riuscito a ottenere prestazioni soddisfacenti su Vita.",
+    "pl": "Słuchaj, zrobiłem wszystko, co mogłem, aby HQ Audio działało płynnie, ale niestety naprawdę nie udało mi się uzyskać zadowalającej wydajności na Vicie.",
+    "ru": "Слушай, я очень старался сделать работу HQ Audio плавной, но, к сожалению, так и не смог добиться удовлетворительной производительности на Vita."
+  },
+  {
+    "key": "hq_audio_recommendation",
+    "en": "Expect noticeable slowdown and audio stuttering. I strongly recommend using the standard ROM for a much better experience.",
+    "es": "Espera ralentizaciones notables y cortes de audio. Recomiendo encarecidamente usar la ROM estándar para disfrutar de una experiencia mucho mejor.",
+    "fr": "Attendez-vous à des ralentissements marqués et à des coupures audio. Je recommande vivement la ROM standard pour une bien meilleure expérience.",
+    "de": "Rechne mit deutlichen Verlangsamungen und Tonaussetzern. Ich empfehle dringend die Standard-ROM für ein deutlich besseres Spielerlebnis.",
+    "pt-BR": "Espere lentidão perceptível e falhas no áudio. Recomendo fortemente usar a ROM padrão para ter uma experiência muito melhor.",
+    "it": "Aspettati rallentamenti evidenti e interruzioni audio. Consiglio vivamente la ROM standard per un'esperienza molto migliore.",
+    "pl": "Spodziewaj się wyraźnych spowolnień i zacięć dźwięku. Zdecydowanie polecam standardowy ROM, który zapewni znacznie lepsze wrażenia z gry.",
+    "ru": "Возможны заметные замедления и прерывания звука. Я настоятельно рекомендую стандартный ROM для гораздо более комфортной игры."
+  },
+  {
+    "key": "hq_audio_apology",
+    "en": "Sorry about this!",
+    "es": "Siento que sea así.",
+    "fr": "J’en suis désolé !",
+    "de": "Das tut mir leid!",
+    "pt-BR": "Sinto muito por isso!",
+    "it": "Mi dispiace!",
+    "pl": "Przepraszam za to!",
+    "ru": "Прошу прощения!"
+  },
+  {
+    "key": "hq_audio_mixer",
+    "en": "The HQ mixer repeatedly invalidates cached ARM translations. Frequent recompilation and cache synchronization consume valuable CPU time. It was kind of a mess.",
+    "es": "El mezclador HQ invalida repetidamente las traducciones ARM en caché. Recompilar y sincronizar la caché tan a menudo consume un valioso tiempo de CPU. Fue un poco caótico.",
+    "fr": "Le mixeur HQ invalide sans cesse les traductions ARM en cache. Les recompilations et synchronisations fréquentes consomment un temps CPU précieux. C’était un peu le bazar.",
+    "de": "Der HQ-Mixer verwirft immer wieder die übersetzten ARM-Anweisungen im Cache. Ständiges Neukompilieren und Synchronisieren kostet wertvolle CPU-Zeit. Das war ziemlich chaotisch.",
+    "pt-BR": "O mixer HQ invalida repetidamente as traduções ARM em cache. Recompilar e sincronizar o cache com frequência consome um tempo precioso da CPU. Foi meio caótico.",
+    "it": "Il mixer HQ invalida ripetutamente le traduzioni ARM nella cache. Ricompilare e sincronizzare la cache così spesso consuma prezioso tempo della CPU. Era un bel pasticcio.",
+    "pl": "Mikser HQ wielokrotnie unieważnia tłumaczenia ARM w pamięci podręcznej. Częsta rekompilacja i synchronizacja pamięci zajmują cenny czas procesora. Zrobił się niezły bałagan.",
+    "ru": "Микшер HQ постоянно делает кэшированные трансляции ARM недействительными. Частая перекомпиляция и синхронизация кэша тратят ценное время процессора. Получилась та ещё каша."
+  },
+  {
+    "key": "recommended",
+    "en": "Recommended",
+    "es": "Recomendado",
+    "fr": "Recommandé",
+    "de": "Empfohlen",
+    "pt-BR": "Recomendado",
+    "it": "Consigliato",
+    "pl": "Zalecane",
+    "ru": "Рекомендуется"
+  },
+  {
+    "key": "confirmation_sound",
+    "en": "Confirmation Sound",
+    "es": "Sonido de confirmación",
+    "fr": "Son de confirmation",
+    "de": "Bestätigungston",
+    "pt-BR": "Som de confirmação",
+    "it": "Suono di conferma",
+    "pl": "Dźwięk potwierdzenia",
+    "ru": "Звук подтверждения"
+  },
+  {
+    "key": "original",
+    "en": "Original",
+    "es": "Original",
+    "fr": "Original",
+    "de": "Original",
+    "pt-BR": "Original",
+    "it": "Originale",
+    "pl": "Oryginalny",
+    "ru": "Оригинальный"
+  },
+  {
+    "key": "alternate",
+    "en": "Alternate",
+    "es": "Alternativo",
+    "fr": "Alternatif",
+    "de": "Alternativ",
+    "pt-BR": "Alternativo",
+    "it": "Alternativo",
+    "pl": "Alternatywny",
+    "ru": "Альтернативный"
+  },
+  {
+    "key": "continue_anyway",
+    "en": "Continue Anyway",
+    "es": "Continuar de todos modos",
+    "fr": "Continuer quand même",
+    "de": "Trotzdem fortfahren",
+    "pt-BR": "Continuar mesmo assim",
+    "it": "Continua comunque",
+    "pl": "Kontynuuj mimo to",
+    "ru": "Всё равно продолжить"
   }
 ]

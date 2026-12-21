@@ -60,6 +60,7 @@ id_ed25519
 *.pfx
 !/gpsp-native/fonts/strawberry.bin
 !/gpsp-native/fonts/unicode.bin
+!/gpsp-native/fonts/notice.bin
 
 /more-roms/
 /saves/

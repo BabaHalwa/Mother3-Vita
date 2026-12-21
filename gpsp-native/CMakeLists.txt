@@ -47,7 +47,7 @@ if(GPSP_WIDESCREEN)
     set(package mother3-gpsp-wide.vpk)
     set(title M3VT00007)
     set(display_name "Mother 3")
-    set(app_version "02.20")
+    set(app_version "02.30")
 else()
     set(package mother3-gpsp.vpk)
     set(title M3VT00006)
@@ -69,7 +69,7 @@ endif()
 set(media_files)
 set(credits "${CMAKE_CURRENT_SOURCE_DIR}/../CREDITS.md")
 if(GPSP_PRIVATE_MEDIA_DIR)
-    foreach(asset startup.mp4 menutheme.pcm yes.pcm no.pcm pause.pcm)
+    foreach(asset startup.mp4 menutheme.pcm yes.pcm no.pcm pause.pcm confirm.pcm)
         if(EXISTS "${GPSP_PRIVATE_MEDIA_DIR}/${asset}")
             list(APPEND media_files FILE "${GPSP_PRIVATE_MEDIA_DIR}/${asset}" "media/${asset}")
         endif()
@@ -87,6 +87,7 @@ vita_create_vpk(${package} ${title} gpsp-eboot.bin VERSION "${app_version}" NAME
     FILE "${CMAKE_CURRENT_SOURCE_DIR}/third_party/sha256/README.md" "licenses/sha256.txt"
     FILE "${CMAKE_CURRENT_SOURCE_DIR}/fonts/strawberry.bin" "fonts/strawberry.bin"
     FILE "${CMAKE_CURRENT_SOURCE_DIR}/fonts/unicode.bin" "fonts/unicode.bin"
+    FILE "${CMAKE_CURRENT_SOURCE_DIR}/fonts/notice.bin" "fonts/notice.bin"
     FILE "${CMAKE_CURRENT_SOURCE_DIR}/fonts/dejavu-LICENSE.txt" "licenses/dejavu.txt"
     FILE "${CMAKE_CURRENT_SOURCE_DIR}/fonts/fredoka-OFL.txt" "licenses/fredoka-OFL.txt"
     FILE "${CMAKE_CURRENT_SOURCE_DIR}/fonts/pixelifysans-OFL.txt" "licenses/pixelifysans-OFL.txt"

@@ -197,11 +197,12 @@ bool load_settings(quick::Settings& settings,bool* repaired) {
         constexpr auto v211_size=offsetof(quick::Settings,gpu_boost);
         constexpr auto v_gpu_size=offsetof(quick::Settings,language);
         constexpr auto v_multilingual_size=offsetof(quick::Settings,language_choices);
+        constexpr auto v22_size=offsetof(quick::Settings,confirmation_sound);
         const bool ok=std::fread(&h,sizeof h,1,file)==1 && h.magic==settings_magic &&
             h.version==format_version &&
             (h.size==sizeof candidate || h.size==v110_size || h.size==v111_size ||
              h.size==v20_size || h.size==v201_size || h.size==v202_size ||
-             h.size==v202_refined_size || h.size==v202_frameskip_size || h.size==v202_resume_size || h.size==v202_layout_size || h.size==v211_size || h.size==v_gpu_size || h.size==v_multilingual_size) &&
+             h.size==v202_refined_size || h.size==v202_frameskip_size || h.size==v202_resume_size || h.size==v202_layout_size || h.size==v211_size || h.size==v_gpu_size || h.size==v_multilingual_size || h.size==v22_size) &&
             std::fread(&candidate,h.size,1,file)==1 && std::fgetc(file)==EOF &&
             h.checksum==crc(&candidate,h.size);
         std::fclose(file);

@@ -1,5 +1,7 @@
 # Mother 3 for Vita — Credits
 
+its december 24th i gotta release this tmrw im genuinely so tired thanks for playing tho!!
+
 ## Vita adaptation
 
 BabaHalwa — development, interface, enhancements, menu music and sound effects.
@@ -41,6 +43,7 @@ The compatibility manifest identifies exact user-supplied patched files. Patches
 - josiahg2502-glitch and the Mother3Recomp contributors for documenting the widescreen approach. [Mother3Recomp design reference](https://github.com/josiahg2502-glitch/Mother3Recomp/blob/master/src/m3_widescreen.cpp)
 - Matthew Stanley (mstan) and the GBARecomp contributors for early experiments. [GBARecomp](https://github.com/mstan/gbarecomp)
 - My best friend Deebs
+- in_fires
 
 ## Startup music
 
@@ -53,6 +56,7 @@ The release includes user-supplied startup video, menu audio and custom LiveArea
 - Fredoka by Milena Brandão, Hafontia and the Fredoka Project Authors. [Font metadata](https://github.com/google/fonts/blob/main/ofl/fredoka/METADATA.pb)
 - Pixelify Sans by Stefie Justprince and the Pixelify Sans Project Authors. [Font metadata](https://github.com/google/fonts/blob/main/ofl/pixelifysans/METADATA.pb)
 - Both fonts are distributed under the SIL Open Font License 1.1. The complete licenses are included in `gpsp-native/fonts/` and the VPK's `licenses/` directory.
+- DejaVu Sans supplies accented/Cyrillic fallback and the lighter popup typography. Its complete license is included in `gpsp-native/fonts/dejavu-LICENSE.txt` and the VPK's `licenses/dejavu.txt`.
 
 ## Display shaders
 

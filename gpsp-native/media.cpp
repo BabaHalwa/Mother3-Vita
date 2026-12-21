@@ -203,9 +203,9 @@ void frame_free(void*,void* data) {
 }
 
 constexpr char theme_path[]="app0:media/menutheme.pcm";
-constexpr const char* effect_paths[]{"app0:media/yes.pcm","app0:media/no.pcm","app0:media/pause.pcm"};
+constexpr const char* effect_paths[]{"app0:media/yes.pcm","app0:media/no.pcm","app0:media/pause.pcm","app0:media/confirm.pcm"};
 std::FILE* theme=nullptr;
-std::array<std::vector<Frame>,3> effects;
+std::array<std::vector<Frame>,4> effects;
 bool loaded_effects=false;
 unsigned effect=0, effect_cursor=0, effect_gain=0, pause_cursor=0;
 int envelope=0, theme_gain=0;
@@ -230,6 +230,7 @@ void load_effects() {
         std::fclose(file);
     }
     pause_cursor=effects[2].size();
+    effect_cursor=effects[0].size();
     loaded_effects=true;
 }
 
@@ -254,11 +255,13 @@ void read_theme(Block& block) {
 bool menu_samples(Block& block) {
     if (!loaded_effects) load_effects();
     const auto mix=levels.load(std::memory_order_acquire);
-    const auto event=static_cast<quick::Sound>(event_id.exchange(0,std::memory_order_acq_rel));
+    const auto request=event_id.exchange(0,std::memory_order_acq_rel);
+    const auto event=static_cast<quick::Sound>(request&255);
     const unsigned fx=(mix>>8)&255;
-    if (event==quick::Sound::pause && fx) pause_cursor=0;
+    if (event==quick::Sound::pause && fx) { pause_cursor=0;effect_cursor=effects[effect].size(); }
     else if (event!=quick::Sound::none && fx) {
-        effect=event==quick::Sound::cancel?1:0;
+        effect=event==quick::Sound::confirm?((request&256)?3:0):event==quick::Sound::cancel?1:0;
+        pause_cursor=effects[2].size();
         effect_cursor=0;
         effect_gain=event==quick::Sound::navigate?60:100;
     }
@@ -425,7 +428,8 @@ void update_menu_audio(const quick::Settings& settings,bool open,quick::Sound ev
     const unsigned music=settings.menu_music?settings.music_volume:0;
     const unsigned fx=settings.menu_effects?settings.effects_volume:0;
     levels.store((unsigned(open)<<16)|(fx<<8)|music,std::memory_order_release);
-    if (event!=quick::Sound::none) event_id.store(unsigned(event),std::memory_order_release);
+    // Bundle the choice with the event so the worker cannot preview an old selection.
+    if (event!=quick::Sound::none) event_id.store(unsigned(event)|(unsigned(settings.confirmation_sound)<<8),std::memory_order_release);
     if (menu_open && !open)
         fade_until=sceKernelGetProcessTimeWide()+200000;
     menu_open=open;

@@ -12,7 +12,7 @@ ffmpeg -hide_banner -loglevel error -y -i video/startup.mp4 -map 0:v:0 -map 0:a:
     -c:v libx264 -threads 2 -profile:v baseline -level:v 3.1 -pix_fmt yuv420p \
     -crf 17 -movflags +faststart -c:a copy "$out/startup.mp4"
 
-for name in menutheme yes no pause; do
+for name in menutheme yes no pause confirm; do
     format=$(ffprobe -v error -select_streams a:0 -show_entries stream=sample_rate,channels \
         -of csv=p=0 "sounds/$name.mp3")
     if [[ "$format" != 48000,2 ]]; then

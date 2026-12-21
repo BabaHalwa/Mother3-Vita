@@ -1,17 +1,17 @@
 # Mother 3
 
-**Mother 3 v2.2 ? Multilingual Update** is a standalone PlayStation Vita application using gpSP's ARM dynarec, independently of RetroArch. It supports eight translated ROMs and their HQ Audio variants, a localized native interface, isolated progress, true widescreen and native Vita controls. Approved startup media, artwork and compiled shaders are included.
+**Mother 3 v2.3 — Christmas Edition 🎄** is a standalone PlayStation Vita application using gpSP's ARM dynarec, independently of RetroArch. It supports eight translated ROMs and their HQ Audio variants, a localized native interface, isolated progress, true widescreen and native Vita controls. Approved startup media, artwork and compiled shaders are included.
 
-Changes since v2.1.1 include remembered first-run language selection, encounter-transition framing, SELECT party-status HUD clipping, optional shader-specific GPU Boost, shader cleanup and revised audio defaults. See the [changelog](CHANGELOG.md) and [full v2.2 notes](RELEASE_NOTES_v2.2.md).
+This Christmas update adds a personalized, fully localized HQ Audio warning, selectable confirmation sounds with previews and persistent preferences, lighter popup typography, credits updates and clearer ROM-validation diagnostics. It keeps the tested v2.2 gameplay runtime. See the [complete changelog](CHANGELOG.md) and [Christmas announcement and v2.3 notes](RELEASE_NOTES_v2.3.md).
 
 ## Installation and upgrading
 
-1. Install `Mother-3-v2.2.vpk` with VitaShell. The ARM dynarec requires unsafe homebrew permission.
+1. Install `Mother-3-v2.3.vpk` with VitaShell. The ARM dynarec requires unsafe homebrew permission.
 2. Apply your chosen supported translation, and optionally its HQ Audio patch, to your own Japanese MOTHER 3 ROM. Rename the exact supported patched file `mother3.gba` (32 MiB). The English v1.3a Standard CRC32 remains `E73B0F7D`.
 3. Copy it and your own `gba_bios.bin` (16 KiB, CRC32 `81977335`) into `ux0:data/mother3/`.
 4. Launch **Mother 3**. No RetroArch installation or PC preparation is required.
 
-ROM and BIOS files are not included. The application name remains Mother 3 and the title ID remains `M3VT00007`. Install over the existing application to update; do not uninstall it first. Existing v2.0, v2.01 and experimental v2.02 settings migrate without resetting your other preferences. Back up `ux0:data/mother3/` before updating if you want a rollback copy.
+ROM and BIOS files are not included. The application name remains Mother 3 and the title ID remains `M3VT00007` (APP_VER `02.30`). Install over the existing application to update; do not uninstall it first. Existing v2.0, v2.01, experimental v2.02, v2.2 and v2.2.1 test-build settings migrate without resetting your other preferences. Saves and checkpoint formats are unchanged. Back up `ux0:data/mother3/` before updating if you want a rollback copy.
 
 ## Supported translations and language
 
@@ -34,7 +34,23 @@ On first launch with each non-English ROM language, an animated dialog offers En
 
 The original English Standard installation keeps its legacy battery save and states. Every other identity, including English HQ Audio, keeps all progress beneath `ux0:data/mother3/variants/<manifest-id>/`: `mother3-gpsp.sav`, its backups, and `states/`. Preferences remain shared in the root `settings.dat`. Changing ROMs does not import saves or checkpoints from another variant; manual battery-save portability is not promised. State containers check the detected ROM identity, BIOS, pinned core, format and checksum. Existing English state formats remain valid.
 
-All sixteen variants passed host boot, sampled exploration, sunflower, pause, encounter/battle and state tests. See [the compatibility matrix](gpsp-native/MULTILINGUAL_COMPATIBILITY.md) for scope and outstanding physical Vita checks. HQ Audio is a ROM patch property, not an application switch. Its changes can affect game RNG, so identical Standard/HQ input streams need not produce identical battles. Subjective sound quality, rhythm battles and stock-clock throughput still need physical testing for this new matrix. No frontend audio or guest timing changes were introduced.
+All sixteen variants passed host boot, sampled exploration, sunflower, pause, encounter/battle and state tests. See [the compatibility matrix](gpsp-native/MULTILINGUAL_COMPATIBILITY.md) for scope and outstanding physical Vita checks. HQ Audio is a ROM patch property, not an application switch. Its changes can affect game RNG, so identical Standard/HQ input streams need not produce identical battles. No frontend audio or guest timing changes were introduced.
+
+**Standard ROMs are recommended for the smoothest Vita gameplay.** HQ Audio remains supported in all eight languages, but physical testing shows reduced performance, stuttering and audio interruptions. HQ ROMs display a localized warning once per launch, after any first-time language choice and before gameplay or auto-resume. Choose **Continue Anyway** to play, or **Exit Game** to close safely and replace your ROM yourself. Standard ROMs do not show this warning. This update uses the stable v2.2 gpSP runtime; the experimental HQ cache optimization is not included.
+
+The warning defaults to **Exit Game — Recommended** and keeps **Continue Anyway** available through both controller and touch. It explains the limitations in my own words, uses lighter typography and hides the FPS overlay while open. Held startup inputs cannot accidentally confirm it. Exiting here does not create a checkpoint or overwrite battery-save progress.
+
+## Menu sounds
+
+**Quick Menu > Sound > Confirmation Sound** offers **Original** (`yes.mp3`, default) and **Alternate** (`confirm.mp3`). Switching previews the selected sound and saves the preference. Older settings migrate to Original; Restore Defaults also selects Original. Sound-effect enable/volume settings still apply to previews.
+
+- Navigation and value adjustments: the existing `yes.mp3` sound, unchanged.
+- Cross or touchscreen confirmation: Original or Alternate, according to the setting.
+- Cancel/back: `no.mp3`.
+- Opening the quick menu: `pause.mp3`.
+- Background music: `menutheme.mp3`.
+
+The alternate sound includes its latest supplied volume without normalization. Existing low-latency audio output and hardware-buffer ownership are preserved.
 
 ## Default controls
 
@@ -73,7 +89,7 @@ Gameplay gestures accept movement within one zone and distant second taps. A rel
 
 New installations and **Restore Defaults** use 100% Game Volume, Menu Music Volume and Sound Effects Volume, with Fast-forward Volume at 65%. Existing saved volume preferences are preserved.
 
-**Audio > Fast-forward Audio** selects Accelerated or Muted. Accelerated is the default and plays faster, higher-pitched audio using filtered resampling adapted to achieved speed. Its separate volume defaults to 65% of normal game volume. Muted disables gameplay audio only during fast-forward. Ordinary gameplay audio and timing are unchanged. No mandatory overclocking is used.
+**Sound > Fast-forward Audio** selects Accelerated or Muted. Accelerated is the default and plays faster, higher-pitched audio using filtered resampling adapted to achieved speed. Its separate volume defaults to 65% of normal game volume. Muted disables gameplay audio only during fast-forward. Ordinary gameplay audio and timing are unchanged. No mandatory overclocking is used.
 
 ## Auto-resume and saves
 
@@ -109,10 +125,11 @@ Only verified, application-owned GPU changes are restored when changing shaders/
 
 ## Known limitations
 
+- HQ Audio can run well below full speed and stutter; use Standard ROMs for the best experience.
 - 5x fast-forward is not guaranteed. Some scenes or heavier shaders can still stutter.
 - Some scenes retain original framing, and widescreen margins may have scene-specific artifacts.
 - Save states require the supported ROM, BIOS and pinned gpSP state format; compatibility with other gpSP versions is not assumed.
 - Suspend checkpointing is best-effort. Keep normal in-game saves and backups.
 - Automatic diagnostics are written to `ux0:data/mother3/gpsp-native.log`.
 
-See the [v2.2 release notes](RELEASE_NOTES_v2.2.md), [build instructions](gpsp-native/README.md), [credits](CREDITS.md) and [GPL-2.0 license](COPYING). The release includes the matching corresponding-source archive. Included media and artwork retain their respective authors' rights; their inclusion does not relicense them under the GPL.
+See the [v2.3 Christmas release notes](RELEASE_NOTES_v2.3.md), [build instructions](gpsp-native/README.md), [credits](CREDITS.md) and [GPL-2.0 license](COPYING). The release includes the matching corresponding-source archive. Included media and artwork retain their respective authors' rights; their inclusion does not relicense them under the GPL.

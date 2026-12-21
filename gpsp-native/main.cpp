@@ -850,12 +850,12 @@ void persist_on_pause_or_exit(bool checkpoint=true) {
     }
 }
 
-void startup_resume() {
+void startup_resume(bool held_bypass=false) {
     if (!menu.settings.auto_resume || storage.thread<0) return;
     SceCtrlData pad{};
     sceCtrlPeekBufferPositive(0,&pad,1);
     // Fixed physical L bypasses all automatic restoration, including Ask mode.
-    if (pad.buttons&SCE_CTRL_LTRIGGER) {
+    if (held_bypass || (pad.buttons&SCE_CTRL_LTRIGGER)) {
         intro_skip_held=true;
         vita::startup_checkpoint("auto-resume bypassed (L held)");
         return;
@@ -916,10 +916,42 @@ void startup_resume() {
     }
 }
 
-void play() {
+bool confirm_hq_audio(bool& resume_bypass) {
+    if(!roms::active->hq)return true;
+    if(!menu.show_hq_warning()){
+        vita::startup_checkpoint("HQ warning unavailable; exiting before guest execution");return false;
+    }
+    audio.close(true);media::start_menu_audio();front::reset_touch();
+    quick::Action choice=quick::Action::none;
+    SceCtrlData pad{};
+    while(menu.showing_hq_warning()){
+        sceKernelCheckCallback();
+        if(pause_changed){
+            pause_changed=false;
+            if(paused)media::suspend_menu_audio();else media::start_menu_audio();
+            menu.reset_hq_warning_input();front::reset_touch();
+        }
+        if(paused){sceKernelDelayThreadCB(10000);continue;}
+        const auto now=sceKernelGetProcessTimeWide();menu.animate(now);
+        sceCtrlPeekBufferPositive(0,&pad,1);
+        // Remember launch-time L even though confirmation requires its release.
+        if(choice==quick::Action::none && (pad.buttons&SCE_CTRL_LTRIGGER))resume_bypass=true;
+        const auto action=menu.hq_warning_input(pad.buttons,front::poll_touch(now));
+        if(action!=quick::Action::none)choice=action;
+        media::update_menu_audio(menu.settings,true,menu.take_sound());
+        if(rendered)vita2d_wait_rendering_done();
+        present();sceKernelDelayThreadCB(16667);
+    }
+    media::stop_menu_audio();front::reset_touch();
+    suppress_input=true;previous_pad=pad.buttons;
+    if(choice!=quick::Action::resume)return false;
+    const bool ready=audio.open(audio_rate);apply_settings();return ready;
+}
+
+bool play() {
     front::start_touch();
     storage.start();
-    diagnostic_events.add("build=v2.2 bounded_diagnostics=1 storage_thread=%08x\n",unsigned(storage.thread));
+    diagnostic_events.add("build=v2.2.1-hq-warning bounded_diagnostics=1 storage_thread=%08x\n",unsigned(storage.thread));
     storage.job.state.resize(retro_serialize_size());
     bool slots_scanned=false;
     if (!menu.init()) vita::startup_checkpoint("quick menu font unavailable");
@@ -958,7 +990,17 @@ void play() {
         media::stop_menu_audio();audio.open(audio_rate);apply_settings();
         suppress_input=true;previous_pad=pad.buttons;front::reset_touch();
     }
-    startup_resume();
+    bool resume_bypass=false;
+    if(!confirm_hq_audio(resume_bypass)){
+        // No CPU frame or checkpoint has run: do not save or serialize on exit.
+        front::stop_touch();storage.stop();
+        if(rendered)vita2d_wait_rendering_done();
+        menu.shutdown();
+        if(power_slot>=0)scePowerUnregisterCallback(callback);
+        if(callback>=0)sceKernelDeleteCallback(callback);
+        return false;
+    }
+    startup_resume(resume_bypass);
     if(!paused)gpu_boost.resume();
     gpu_ui_ready=true;
     sync_gpu_boost();
@@ -1294,6 +1336,7 @@ void play() {
     menu.shutdown();
     if (power_slot >= 0) scePowerUnregisterCallback(callback);
     if (callback >= 0) sceKernelDeleteCallback(callback);
+    return true;
 }
 } // namespace
 
@@ -1332,10 +1375,12 @@ extern "C" int __wrap_sceKernelSyncVMDomain(SceUID block, void* address, SceSize
 
 int main() {
     vita::start_log(log_path);
+    std::fprintf(stderr,"build=v2.2.1-rom-detection-check manifest=16\n");
     roms::Fingerprint fingerprint;
     roms::active=roms::identify(rom,fingerprint);
     const bool bios_ok=validate(bios,16384,persistence::bios_crc);
     std::fprintf(stderr,"ROM id=%s size=%u crc=%08x sha256=%s header=%u profile=%u\n",roms::active?roms::active->id:"unsupported",unsigned(fingerprint.size),fingerprint.crc,fingerprint.sha256,unsigned(fingerprint.valid_header),roms::active?roms::active->profile:0);
+    std::fprintf(stderr,"ROM validation=%s\n",roms::failure_name(fingerprint.failure));
     graphics_ready = vita2d_init_advanced(1024 * 1024) == 1;
     if (!graphics_ready) {
         vita::startup_checkpoint("startup failed: GXM");
@@ -1349,6 +1394,7 @@ int main() {
     persistence::load_settings(menu.settings,&menu.dirty);
     l10n::select(menu.settings.interface_language(roms::active?unsigned(roms::active->language):0),roms::active?roms::active->language:roms::Language::en);
     if(!roms::active||!bios_ok){
+        std::fprintf(stderr,"startup blocked: rom_supported=%u bios_valid=%u rom_validation=%s\n",unsigned(roms::active!=nullptr),unsigned(bios_ok),roms::failure_name(fingerprint.failure));
         if(menu.init()){
             SceCtrlData pad{};bool released=false;
             do{
@@ -1413,8 +1459,7 @@ int main() {
                 if (audio.open(audio_rate)) {
                     std::fprintf(stderr, "gpSP ARM dynarec enabled; core_fps=%.6f source_audio_hz=%u\n",
                                  info.timing.fps, audio_rate);
-                    play();
-                    flush_save(battery);
+                    if(play())flush_save(battery);
                     result = 0;
                 }
             }
