@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: GPL-2.0-only */
 #include "quick_menu.h"
+#include "localization.h"
 #include <algorithm>
 #include <zlib.h>
 #include <cstring>
@@ -16,28 +17,37 @@ constexpr auto deep=RGBA8(80,21,32,255), burgundy=RGBA8(121,28,48,255);
 constexpr auto berry=RGBA8(173,53,71,255), cream=RGBA8(255,237,204,255);
 constexpr auto rose=RGBA8(234,190,176,255), sunflower=RGBA8(232,188,70,255);
 constexpr auto shadow=RGBA8(50,14,23,255);
-constexpr const char* titles[]{"Quick menu","Save State","Load State","Display","Controls","Audio","System","Button mappings","Confirm","Credits","Touchscreen Shortcuts"};
-constexpr const char* intervals[]{"30 seconds","1 min","2 min","3 min","4 min","5 min","10 min"};
-constexpr const char* shaders[]{"Off","LCD3x","zFast LCD","Sharp Bilinear","Scale2x","xBR 2x Fast","Bicubic","CRT Easymode"};
+constexpr const char* titles[]{"@quick_menu","@save_state","@load_state","@display","@controls","@audio","@system","@button_mappings","@confirm","@credits","@touchscreen_shortcuts"};
+constexpr const char* intervals[]{"@30_seconds","@1_min","@2_min","@3_min","@4_min","@5_min","@10_min"};
+constexpr auto& shaders=front::shader_names;
 struct CreditLine { const char* text; bool heading=false; };
 constexpr CreditLine credits[]{
-    {"VITA ADAPTATION",true},{"BabaHalwa"},{"Development, interface, enhancements,"},{"menu music and sound effects"},
-    {"ORIGINAL GAME",true},{"Shigesato Itoi"},{"Nobuhiro Imagawa"},{"Shogo Sakai"},{"Nintendo"},{"HAL Laboratory"},{"Brownie Brown"},{"Original Mother 3 development team"},
-    {"EMULATION",true},{"gpSP"},{"Exophase"},{"notaz"},{"davidgfnet"},{"gpSP and Libretro contributors"},
-    {"WIDESCREEN RESEARCH",true},{"josiahg2502-glitch"},{"Mother3Recomp contributors"},
-    {"ENGLISH TRANSLATION",true},{"Clyde \"Tomato\" Mandelin"},{"JeffMan"},{"Chewy"},{"Lorenzooone"},{"Mother 3 Fan Translation Team"},
-    {"TOOLS AND LIBRARIES",true},{"xerpi / libvita2d"},{"VitaSDK contributors"},{"Libretro / RetroArch contributors"},{"Vita audio playback reference"},
-    {"SPECIAL THANKS",true},{"Matthew Stanley (mstan)"},{"GBARecomp and early experiments"},{"My best friend Deebs"},
-    {"STARTUP MUSIC",true},{"Landscapes / Ian Aisling"},{"Music provided by Uppbeat"},
-    {"TYPOGRAPHY",true},{"Fredoka"},{"Pixelify Sans"}
+    {"@vita_adaptation",true},{"BabaHalwa"},{"@development_interface_enhancements"},{"@menu_music_and_sound_effects"},
+    {"@original_game",true},{"Shigesato Itoi"},{"Nobuhiro Imagawa"},{"Shogo Sakai"},{"Nintendo"},{"HAL Laboratory"},{"Brownie Brown"},{"@original_mother_3_development_team"},
+    {"@emulation",true},{"gpSP"},{"Exophase"},{"notaz"},{"davidgfnet"},{"@gpsp_and_libretro_contributors"},
+    {"@widescreen_research",true},{"josiahg2502-glitch"},{"@mother3recomp_contributors"},
+    {"@english_translation",true},{"Clyde \"Tomato\" Mandelin"},{"JeffMan"},{"Chewy"},{"Lorenzooone"},{"@mother_3_fan_translation_team"},
+    {"@spanish_translation",true},{"Jimmytrius / Danionel"},
+    {"@french_translation",true},{"Mother VF"},
+    {"@german_translation",true},{"Madokami"},
+    {"@brazilian_portuguese_translation",true},{"EarthBound Brasil"},
+    {"@italian_translation",true},{"snifit"},
+    {"@polish_translation",true},{"Voxar"},
+    {"@russian_translation",true},{"ThatOneMeganium"},
+    {"@hq_audio_patch",true},{"MusicTheorist"},
+    {"@supported_translations",true},{"@active_variant"},{"@active_profile"},
+    {"@tools_and_libraries",true},{"xerpi / libvita2d"},{"@vitasdk_contributors"},{"@libretro_retroarch_contributors"},{"@vita_audio_playback_reference"},
+    {"@special_thanks",true},{"Matthew Stanley (mstan)"},{"@gbarecomp_and_early_experiments"},{"@my_best_friend_deebs"},
+    {"@startup_music",true},{"Landscapes / Ian Aisling"},{"@music_provided_by_uppbeat"},
+    {"@typography",true},{"Fredoka"},{"Pixelify Sans"},{"DejaVu Sans"},{"Brad Conte / SHA-256"}
 };
 constexpr float credits_length() {
     float height=0;
     for (const auto& line:credits) height+=line.heading?36:26;
     return height-36;
 }
-constexpr const char* names[]{"Cross","Circle","START","SELECT","Up","Down","Left","Right","L","R","Square","Triangle"};
-constexpr const char* actions[]{"GBA A","GBA B","GBA START","GBA SELECT","Move up","Move down","Move left","Move right","GBA L","GBA R","Display mode","Screen scale"};
+constexpr const char* names[]{"@cross","@circle","START","SELECT","@up","@down","@left","@right","L","R","@square","@triangle"};
+constexpr const char* actions[]{"GBA A","GBA B","GBA START","GBA SELECT","@move_up","@move_down","@move_left","@move_right","GBA L","GBA R","@display_mode","@screen_scale"};
 float ease(float t) { return t*t*(3-2*t); }
 float entering(float t) { const float rest=1-t; return 1-rest*rest*rest; }
 unsigned opacity(unsigned color,float alpha) {
@@ -50,18 +60,23 @@ float page_blend(float phase,bool back) { return back?phase*phase*phase:entering
 }
 
 bool Settings::valid() const {
+    for(auto choice:language_choices)if(choice>2)return false;
     for (auto key : mapping) {
         if (key>=physical.size()) return false;
     }
     return enhanced<=1 && fullscreen<=1 && linear<=1 && borders<=1 && analog<=1 &&
         deadzone>=16 && deadzone<=112 && shortcuts<=2 && volume<=100 && mute<=1 && fps<=1 && diagnostics<=1 &&
         menu_style<=1 && motion<=2 && startup_intro<=1 && menu_music<=1 && menu_effects<=1 &&
-        music_volume<=100 && effects_volume<=100 && shader<8 && gba_color<=1 && shader_intensity<=100 &&
+        music_volume<=100 && effects_volume<=100 && shader<front::shader_count && language<=8 && gpu_boost<=2 && gba_color<=1 && shader_intensity<=100 &&
         touchscreen<=1 && touch_shortcuts<=1 && fast_speed>=2 && fast_speed<=5 &&
         fast_audio<=1 && fast_volume<=100 && fast_frameskip<=2 && auto_resume<=2 && auto_interval<7 && touch.valid() && auto_notifications<=1;
 }
 bool Settings::repair_touch() {
     bool changed=touch.repair();
+    for(auto& choice:language_choices)if(choice>2){choice=0;changed=true;}
+    if (shader>=front::shader_count) { shader=0; changed=true; }
+    if(language>8){language=0;changed=true;}
+    if (gpu_boost>2) { gpu_boost=0; changed=true; }
     if (auto_interval>=7) { auto_interval=5; changed=true; }
     if (auto_notifications>1) { auto_notifications=1; changed=true; }
     return changed;
@@ -121,17 +136,57 @@ bool Menu::init() {
     });
     style.to=style.from=settings.menu_style==0;
     icons=create_icon_cache();
+    if(!load_unicode()){shutdown();return false;}
     return true;
+}
+
+bool Menu::load_unicode(){
+    auto* f=std::fopen("app0:fonts/unicode.bin","rb");if(!f)return false;
+    std::uint32_t h[6]{};
+    bool ok=std::fread(h,sizeof h,1,f)==1 && h[0]==0x55334d56 && h[1]==768 && h[2]==768 && h[3]>0 && h[3]<=512 && h[4]==7;
+    if(!ok){std::fclose(f);return false;}
+    unicode_codes.resize(h[3]);ok=std::fread(unicode_codes.data(),4,h[3],f)==h[3];
+    uLong checksum=crc32(0,reinterpret_cast<const Bytef*>(unicode_codes.data()),4*h[3]);
+    for(auto& face:unicode_glyphs){face.resize(h[3]);ok=ok && std::fread(face.data(),sizeof(Glyph),h[3],f)==h[3];checksum=crc32(checksum,reinterpret_cast<const Bytef*>(face.data()),sizeof(Glyph)*h[3]);}
+    std::vector<unsigned char> compressed(256*1024),pixels(h[1]*h[2]);
+    const auto bytes=std::fread(compressed.data(),1,compressed.size(),f);ok=ok && std::feof(f)&&!std::ferror(f);std::fclose(f);
+    uLongf length=pixels.size();
+    if(!ok || uncompress(pixels.data(),&length,compressed.data(),bytes)!=Z_OK || length!=pixels.size() || crc32(checksum,pixels.data(),pixels.size())!=h[5])return false;
+    if(!std::is_sorted(unicode_codes.begin(),unicode_codes.end()) || std::adjacent_find(unicode_codes.begin(),unicode_codes.end())!=unicode_codes.end())return false;
+    for(const auto& face:unicode_glyphs)for(const auto& g:face)if(g.x+g.w>h[1]||g.y+g.h>h[2])return false;
+    unicode_atlas=vita2d_create_empty_texture(h[1],h[2]);if(!unicode_atlas)return false;
+    auto* data=static_cast<unsigned*>(vita2d_texture_get_datap(unicode_atlas));const auto stride=vita2d_texture_get_stride(unicode_atlas)/4;
+    for(unsigned y=0;y<h[2];++y)for(unsigned x=0;x<h[1];++x)data[y*stride+x]=RGBA8(255,255,255,pixels[y*h[1]+x]);
+    vita2d_texture_set_filters(unicode_atlas,SCE_GXM_TEXTURE_FILTER_LINEAR,SCE_GXM_TEXTURE_FILTER_LINEAR);return true;
 }
 
 void Menu::shutdown() {
     if (icon_cache==icons) icon_cache=nullptr;
-    for (auto* texture : {atlas,gradient,card,icons}) if (texture) vita2d_free_texture(texture);
-    atlas=gradient=card=icons=nullptr;
+    for (auto* texture : {atlas,unicode_atlas,gradient,card,icons}) if (texture) vita2d_free_texture(texture);
+    atlas=unicode_atlas=gradient=card=icons=nullptr;
+}
+
+void Menu::draw_startup_error(bool bios_error,unsigned crc,unsigned bytes) const {
+    vita2d_draw_rectangle(0,0,960,544,deep);
+    text(title,55,80,cream,"Mother 3");
+    text(heading,55,135,sunflower,bios_error?"@invalid_bios":"@unsupported_rom");
+    char details[192];
+    if(bios_error)l10n::format(details,sizeof details,"@bios_requirement");
+    else l10n::format(details,sizeof details,"@detected_crc32_08x_size_u",crc,bytes);
+    text(label,55,182,cream,details);
+    text(small,55,217,rose,bios_error?"ux0:data/mother3/gba_bios.bin":"ux0:data/mother3/mother3.gba");
+    text(label,55,261,cream,"@supported_translations");
+    for(unsigned i=0;i<8;++i){
+        const roms::Variant* v=nullptr;for(const auto& item:roms::variants)if(unsigned(item.language)==i&&!item.hq){v=&item;break;}
+        l10n::format(details,sizeof details,"%s v%s",l10n::language_names[i+1],v?v->version:"");
+        text(compact,55+(i/4)*440,300+(i%4)*34,rose,details);
+    }
+    text(label,55,493,sunflower,"@press_cross_or_circle_to_exit");
 }
 
 void Menu::toggle() {
     if (!atlas || busy) return;
+    if (open && gpu_prompt) { finish_gpu_prompt(false); open=false; return; }
     if (open && page==Page::confirm && mapping_dialog!=MappingDialog::none)
         finish_mapping(false);
     open=!open;
@@ -151,21 +206,42 @@ void Menu::show_resume() {
     sound=Sound::pause;
 }
 bool Menu::showing_resume() const { return resume_prompt || resume_animation.value(last)>.001f; }
+bool Menu::show_language_choice(){
+    if(!atlas||!roms::active||!settings.needs_language_choice(unsigned(roms::active->language)))return false;
+    language_stage=1;language_row=1;language_animation={};sound=Sound::pause;return true;
+}
+bool Menu::showing_language_choice() const {return language_stage || language_animation.value(last)>.001f;}
+void Menu::draw_language_choice() const {
+    const float a=language_animation.value(last),y=12*(1-a);
+    vita2d_draw_rectangle(0,0,960,544,opacity(deep,a*.85f));
+    draw_card(252,122+y,456,300,opacity(shadow,a));draw_card(248,118+y,456,300,opacity(cream,a));
+    text(heading,273,162+y,opacity(deep,a),"@language");
+    if(language_stage!=1){
+        text(label,273,211+y,opacity(deep,a),"@language_change_anytime",false,402);
+        text(compact,273,249+y,opacity(burgundy,a),"@language_change_path",false,402);
+        text(small,273,389+y,opacity(burgundy,a),"@continue");return;
+    }
+    char detected[160];l10n::format(detected,sizeof detected,"%s v%s",l10n::language_names[unsigned(roms::active->language)+1],roms::active->version);
+    text(label,273,211+y,opacity(burgundy,a),detected,false,402);
+    draw_card(269,248+y+language_row*58,414,48,opacity(burgundy,a));
+    text(label,289,281+y,opacity(language_row?deep:cream,a),"English");
+    text(label,289,339+y,opacity(language_row?cream:deep,a),l10n::language_names[unsigned(roms::active->language)+1]);
+}
 void Menu::draw_resume() const {
     const float a=resume_animation.value(last),y=12*(1-a);
     vita2d_draw_rectangle(0,0,960,544,opacity(deep,a*.75f));
     draw_card(269,115+y,430,332,opacity(shadow,a));
     draw_card(265,110+y,430,332,opacity(cream,a));
-    text(compact,285,145+y,opacity(deep,a),"Continue where you left off?");
+    text(compact,285,145+y,opacity(deep,a),"@continue_where_you_left_off");
     if (resume_slot.thumbnail)
         vita2d_draw_texture_tint_scale(resume_slot.thumbnail,390,169+y,3,3,opacity(0xffffffffu,a));
-    char stamp[48]="Checkpoint time unavailable";
+    char stamp[48]="@checkpoint_time_unavailable";
     const auto when=static_cast<std::time_t>(resume_slot.time);
     if (const auto* tm=std::localtime(&when)) std::strftime(stamp,sizeof stamp,"%Y-%m-%d  %H:%M",tm);
     text(metadata,363,314+y,opacity(burgundy,a),stamp);
     draw_card(285,326+y+resume_choice*48,390,42,opacity(burgundy,a));
-    text(label,305,355+y,opacity(resume_choice?deep:cream,a),"Continue");
-    text(label,305,403+y,opacity(resume_choice?cream:deep,a),"Start Normally");
+    text(label,305,355+y,opacity(resume_choice?deep:cream,a),"@continue");
+    text(label,305,403+y,opacity(resume_choice?cream:deep,a),"@start_normally");
 }
 
 void Menu::scroll_input(unsigned held,int stick) {
@@ -207,6 +283,8 @@ void Menu::animate(std::uint64_t now) {
     last=now;
     save_notice.tick(last,settings.auto_resume && settings.auto_notifications);
     resume_animation.set(resume_prompt?1.f:0.f,last,duration(180000));
+    if(language_stage==2 && now>=language_message_end)language_stage=0;
+    language_animation.set(language_stage?1.f:0.f,last,duration(180000));
     editor_animation.set(page==Page::touch?1.f:0.f,last,duration(180000));
     style.set(settings.menu_style==0,last,duration(180000));
     selection.set(float(row),last,duration(90000));
@@ -243,9 +321,11 @@ void Menu::animate(std::uint64_t now) {
         toast_start=last;
     }
     if (settings.motion==2) page_duration=0;
+    if(page!=Page::confirm && progress(last,page_start,page_duration)>=1)gpu_prompt_style=false;
 }
 
 void Menu::go(Page next, bool back) {
+    if(next==Page::confirm)gpu_prompt_style=false;
     validate_editor();
     cancel_touch();
     const bool modal=next==Page::confirm || page==Page::confirm;
@@ -281,9 +361,9 @@ unsigned Menu::rows(Page shown) {
     case Page::home: return 9;
     case Page::save: case Page::load: return 5;
     case Page::controls: case Page::audio: return 7;
-    case Page::system: return 11;
+    case Page::system: return 12;
     case Page::touch: return 0;
-    case Page::display: return 9;
+    case Page::display: return 10;
     case Page::confirm: return 2;
     case Page::mapping: return 12;
     case Page::credits: return 0;
@@ -336,6 +416,20 @@ bool Menu::capture_buttons(unsigned raw) {
 }
 
 Action Menu::input(unsigned pressed) {
+    if(showing_language_choice()){
+        if(language_stage==1){
+            if(pressed&(SCE_CTRL_UP|SCE_CTRL_DOWN|SCE_CTRL_LEFT|SCE_CTRL_RIGHT)){language_row^=1;sound=Sound::navigate;}
+            if(pressed&SCE_CTRL_CROSS){
+                const unsigned detected=unsigned(roms::active->language);
+                settings.language_choices[detected]=language_row?2:1;settings.language=0;dirty=true;
+                l10n::select(settings.interface_language(detected),roms::active->language);
+                language_stage=2;language_message_end=last+2800000;sound=Sound::confirm;
+            }
+        }else if(language_stage==2 && (pressed&SCE_CTRL_CROSS) && last+2000000<=language_message_end) {
+            // Keep the explanation visible for at least 800 ms.
+        }else if(language_stage==2 && (pressed&SCE_CTRL_CROSS))language_stage=0;
+        return Action::none;
+    }
     validate_editor();
     if (resume_prompt) {
         if (pressed&(SCE_CTRL_UP|SCE_CTRL_DOWN)) {
@@ -361,7 +455,9 @@ Action Menu::input(unsigned pressed) {
     const auto old_page=page;
     const auto old_row=row;
     const auto old_settings=settings;
+    const bool was_gpu_prompt=gpu_prompt;
     const auto action=handle_input(pressed);
+    if(was_gpu_prompt&&!gpu_prompt)return action;
     if (old_page==Page::confirm && page!=old_page && mapping_dialog!=MappingDialog::none)
         return action; // finish_mapping already selected the appropriate sound.
     const bool cancel=pressed&SCE_CTRL_CIRCLE || !open ||
@@ -374,6 +470,10 @@ Action Menu::input(unsigned pressed) {
 }
 
 Action Menu::handle_input(unsigned pressed) {
+    if (gpu_prompt && page==Page::confirm && (pressed&(SCE_CTRL_CIRCLE|SCE_CTRL_CROSS))) {
+        finish_gpu_prompt(!(pressed&SCE_CTRL_CIRCLE)&&row==0);
+        return Action::none;
+    }
     if (pressed&SCE_CTRL_CIRCLE) {
         if (page==Page::home) toggle();
         else if (page==Page::confirm) {
@@ -430,9 +530,10 @@ Action Menu::handle_input(unsigned pressed) {
         if (row<4) *values[row]^=1;
         else if (row==4) settings.menu_style^=1;
         else if (row==5) settings.motion=(settings.motion+3+direction)%3;
-        else if (row==6) settings.shader=(settings.shader+8+direction)%8;
+        else if (row==6) settings.shader=front::cycle_shader(settings.shader,direction);
         else if (row==7) settings.gba_color^=1;
-        else settings.shader_intensity=std::clamp(int(settings.shader_intensity)+5*direction,0,100);
+        else if (row==8) settings.shader_intensity=std::clamp(int(settings.shader_intensity)+5*direction,0,100);
+        else settings.gpu_boost=(settings.gpu_boost+3+direction)%3;
         break;
     }
     case Page::controls:
@@ -480,6 +581,7 @@ Action Menu::handle_input(unsigned pressed) {
             if (!settings.auto_resume) return Action::none;
             settings.auto_interval=std::clamp(int(settings.auto_interval)+direction,0,6);
         }
+        if(row==11)settings.language=(settings.language+9+direction)%9;
         if (row==10) {
             if (!settings.auto_resume) return Action::none;
             settings.auto_notifications^=1;
@@ -492,17 +594,31 @@ Action Menu::handle_input(unsigned pressed) {
 }
 
 
-void Menu::text(Face face,float x,float y,unsigned color,const char* value,bool right) const {
+const Menu::Glyph& Menu::glyph(Face face,std::uint32_t code) const {
+    if(code>=32&&code<=126)return glyphs[face][code-32];
+    auto it=std::lower_bound(unicode_codes.begin(),unicode_codes.end(),code);
+    if(it!=unicode_codes.end()&&*it==code)return unicode_glyphs[face][it-unicode_codes.begin()];
+    it=std::lower_bound(unicode_codes.begin(),unicode_codes.end(),0xfffdu);
+    return it!=unicode_codes.end()&&*it==0xfffd?unicode_glyphs[face][it-unicode_codes.begin()]:glyphs[face]['?'-32];
+}
+float Menu::measure(Face face,const char* value) const {
+    float width=0;for(const char* p=l10n::tr(value);*p;)width+=glyph(face,l10n::next(p)).advance/64.f;return width;
+}
+void Menu::text(Face face,float x,float y,unsigned color,const char* value,bool right,float max_width) const {
     if (!atlas || !(color>>24)) return;
-    const auto& set=glyphs[face];
-    const auto lookup=[&](char c) -> const Glyph& { return set[c>=32 && c<=126?c-32:'?'-32]; };
-    if (right)
-        for (const char* c=value;*c;++c) x-=lookup(*c).advance/64.f;
-    for (const char* c=value;*c;++c) {
-        const auto& g=lookup(*c);
-        if (g.w && g.h)
-            vita2d_draw_texture_tint_part(atlas,std::round(x+g.left),std::round(y+g.top),g.x,g.y,g.w,g.h,color);
-        x+=g.advance/64.f;
+    value=l10n::tr(value);const float width=measure(face,value);
+    // Preserve all English glyph coordinates; fit longer translations within existing panels.
+    const float limit=max_width>0?max_width:right?170.f:face==title?650.f:face==heading?320.f:face==metadata?310.f:280.f;
+    const float scale=l10n::current()&&width>limit?limit/width:1.f;
+    if(right)x-=width*scale;
+    for(const char* p=value;*p;){
+        const auto code=l10n::next(p);const auto& g=glyph(face,code);
+        auto* source=code>=32&&code<=126?atlas:unicode_atlas;
+        if(g.w&&g.h){
+            if(scale==1)vita2d_draw_texture_tint_part(source,std::round(x+g.left),std::round(y+g.top),g.x,g.y,g.w,g.h,color);
+            else vita2d_draw_texture_tint_part_scale(source,x+g.left*scale,y+g.top*scale,g.x,g.y,g.w,g.h,scale,scale,color);
+        }
+        x+=g.advance/64.f*scale;
     }
 }
 
@@ -529,10 +645,10 @@ void Menu::draw_preview(bool foreground,float x,float y,float w,float h) const {
     const float a=ease(std::clamp((t-.35f)/.65f,0.f,1.f));
     if (editor_blend()>.5f) return;
     text(title,27,64,opacity(cream,a),"Mother 3");
-    text(small,30,95,opacity(rose,a),"Take a little break.");
+    text(small,30,95,opacity(rose,a),"@take_a_little_break");
     vita2d_draw_rectangle(30,443,3,11,opacity(sunflower,a));
     vita2d_draw_rectangle(36,443,3,11,opacity(sunflower,a));
-    text(metadata,47,456,opacity(sunflower,a),"PAUSED");
+    text(metadata,47,456,opacity(sunflower,a),"@paused");
 }
 
 namespace {
@@ -676,6 +792,23 @@ vita2d_texture* create_icon_cache() {
 }
 
 void Menu::open_page(Page next) { if (!atlas) return; open=true; go(next); sound=Sound::pause; }
+bool Menu::ask_gpu_boost(int current,int recommended) {
+    if (!atlas || busy || showing_resume() || page==Page::confirm) return false;
+    gpu_current=current;gpu_recommended=recommended;gpu_answer=0;
+    gpu_return_to_game=!open;open=true;
+    previous=page;confirmation_row=row;mapping_dialog=MappingDialog::none;
+    go(Page::confirm);gpu_prompt=gpu_prompt_style=true;sound=Sound::pause;
+    return true;
+}
+void Menu::finish_gpu_prompt(bool accepted) {
+    gpu_answer=accepted?1:-1;gpu_prompt=false;
+    go(previous,true);row=confirmation_row;selection.set(row,last,0);
+    if(gpu_return_to_game)open=false;
+    sound=accepted?Sound::confirm:Sound::cancel;
+}
+int Menu::take_gpu_decision(){const int answer=gpu_answer;gpu_answer=0;return answer;}
+void Menu::cancel_gpu_prompt(){if(gpu_prompt)finish_gpu_prompt(false);}
+
 void Menu::confirm_quick_load() {
     if (!atlas) return;
     open=true; previous=Page::home; confirmation_row=0;
@@ -683,7 +816,7 @@ void Menu::confirm_quick_load() {
     go(Page::confirm); sound=Sound::pause;
 }
 void Menu::notify(const char* message) {
-    std::snprintf(feedback.data(),feedback.size(),"%s",message);
+    l10n::format(feedback.data(),feedback.size(),"%s",message);
     feedback_time=last;
 }
 void Menu::draw_feedback() const {
@@ -719,7 +852,7 @@ void Menu::draw_auto_save() const {
     } else {
         shortcut_icon(front::Shortcut::none,x+21,y+18,.85f,opacity(rose,a));
     }
-    text(small,x+43,y+25,opacity(cream,a),stage==Stage::saving?"Saving...":stage==Stage::saved?"Auto-saved":"Auto-save failed");
+    text(small,x+43,y+25,opacity(cream,a),stage==Stage::saving?"@saving":stage==Stage::saved?"@auto_saved":"@auto_save_failed",false,width-54);
 }
 float Menu::editor_blend() const { return editor_animation.value(last)*slide(); }
 bool Menu::editor_transitioning() const {
@@ -811,7 +944,7 @@ void Menu::editor_touch(const front::TouchEvent& event) {
         const auto hit=test_gestures.update(settings.touch,event.contacts && !inside?2:event.contacts,event.finger,p,last);
         if (hit.action!=front::Shortcut::none) {
             editor_zone=hit.zone;
-            char message[96]; std::snprintf(message,sizeof message,"Test %s: %s",hit.dual?"double":"single",front::shortcut_names[unsigned(hit.action)]);
+            char message[96]; l10n::format(message,sizeof message,"@test_s_s",hit.dual?"@double":"@single",front::shortcut_names[unsigned(hit.action)]);
             notify(message); sound=Sound::confirm;
         }
         return;
@@ -847,10 +980,10 @@ void Menu::draw_touch_editor() const {
     const float alpha=editor_blend();
     const auto ink=[&](unsigned c){return opacity(c,alpha);};
     vita2d_draw_rectangle(638,0,322,544,ink(deep));
-    text(heading,26,51,ink(cream),"Touchscreen Shortcuts");
-    constexpr const char* focus_names[]{"Zone","Layout","Gesture","Shortcut","Test","Enable"};
+    text(heading,26,51,ink(cream),"@touchscreen_shortcuts");
+    constexpr const char* focus_names[]{"@zone","@layout","@gesture","@shortcut","@test","@enable"};
     text(small,650,58,ink(sunflower),focus_names[editor_section]);
-    text(small,26,79,ink(rose),editor_testing?"TEST LAYOUT - shortcuts are demonstrations only":"Choose a zone, a gesture, then a shortcut");
+    text(small,26,79,ink(rose),editor_testing?"@test_layout_shortcuts_are_demonstrations_only":"@choose_a_zone_a_gesture_then_a_shortcut",false,590);
     const float blend=layout_animation.value(last);
     const unsigned layout=settings.touch.layout;
     const unsigned count=front::zone_count(layout),old_count=front::zone_count(old_layout);
@@ -892,7 +1025,7 @@ void Menu::draw_touch_editor() const {
                     vita2d_draw_rectangle(left,card_y+card_h-2,card_w,2,border);
                 }
                 gesture_icon(cx-40,card_y+16,gesture,5,ink(rose));
-                text(metadata,cx-24,card_y+22,ink(cream),gesture?"Double tap":"Single tap");
+                text(metadata,cx-24,card_y+22,ink(cream),gesture?"@double_tap":"@single_tap",false,card_w-42);
                 shortcut_icon(gesture?binding.dual:binding.single,cx,card_y+card_h*.63f,
                     icon_scale*(1+bump(i,gesture)),ink(flash || focused?sunflower:cream));
             }
@@ -910,13 +1043,13 @@ void Menu::draw_touch_editor() const {
     }
     draw_card(800,264,124,69,ink(editor_testing?sunflower:burgundy));
     shortcut_icon(front::Shortcut::fps,862,285,1,ink(editor_testing?deep:cream));
-    text(small,810,316,ink(editor_testing?deep:cream),editor_testing?"Stop Test":"Test Layout");
+    text(small,810,316,ink(editor_testing?deep:cream),editor_testing?"@stop_test":"@test_layout",false,104);
     for (unsigned i=0;i<2;++i) {
         const float x=650+i*150;
         const bool flash=changed(editor_zone,i);
         draw_card(x,352,124,56,ink(editor_gesture==i?cream:burgundy));
         gesture_icon(x+16,363,i,5,ink(editor_gesture==i?deep:cream));
-        text(metadata,x+33,370,ink(editor_gesture==i?deep:cream),i?"Double tap":"Single tap");
+        text(metadata,x+33,370,ink(editor_gesture==i?deep:cream),i?"@double_tap":"@single_tap",false,86);
         const auto binding=settings.touch.bindings[layout][editor_zone];
         shortcut_icon(i?binding.dual:binding.single,x+62,389,1.35f*(1+bump(editor_zone,i)),
             ink(editor_gesture==i?deep:flash?sunflower:cream));
@@ -927,26 +1060,25 @@ void Menu::draw_touch_editor() const {
         touch_ring(666+editor_gesture*150,363,6+phase*6,opacity(sunflower,alpha*(1-phase)));
     }
     draw_card(650,414,274,28,ink(burgundy));
-    text(small,663,435,ink(cream),settings.touch_shortcuts?"Gameplay shortcuts: On":"Gameplay shortcuts: Off");
+    text(small,663,435,ink(cream),settings.touch_shortcuts?"@gameplay_shortcuts_on":"@gameplay_shortcuts_off");
     draw_card(25+icon_selection.value(last)*85,450+icon_row.value(last)*42,80,38,ink(cream));
     for (unsigned i=0;i<14;++i) {
         const float x=65+(i%7)*85,y=469+(i/7)*42;
         shortcut_icon(front::Shortcut(i),x,y,1,ink(i==editor_action?deep:cream));
     }
-    constexpr const char* captions[]{"None","Menu","Fast Fwd","FF Speed","Wide","Scale","Shader",
-        "Color","Audio","Save Menu","Load Menu","Quick Save","Quick Load","FPS"};
+    constexpr const char* captions[]{"@none","@menu","@fast_fwd","@ff_speed","@wide","@scale","@shader",
+        "@color","@audio","@save_menu","@load_menu","@quick_save","@quick_load","@fps"};
     const auto* caption=captions[editor_action];
-    float caption_width=0;
-    for (const char* c=caption;*c;++c) caption_width+=glyphs[metadata][*c-32].advance/64.f;
-    text(metadata,65+(editor_action%7)*85-caption_width/2,490+(editor_action/7)*42,ink(sunflower),caption);
+    const float caption_width=l10n::current()?std::min(80.f,measure(metadata,caption)):measure(metadata,caption);
+    text(metadata,65+(editor_action%7)*85-caption_width/2,490+(editor_action/7)*42,ink(sunflower),caption,false,80);
     const auto selected=settings.touch.bindings[layout][editor_zone];
     gesture_icon(660,455,false,5,ink(rose));
-    text(metadata,682,462,ink(cream),front::shortcut_names[unsigned(selected.single)]);
+    text(metadata,682,462,ink(cream),front::shortcut_names[unsigned(selected.single)],false,242);
     gesture_icon(660,480,true,5,ink(rose));
-    text(metadata,682,487,ink(cream),front::shortcut_names[unsigned(selected.dual)]);
-    text(small,650,517,ink(sunflower),front::shortcut_names[editor_action]);
-    text(metadata,650,80,ink(rose),"L/R: focus   Triangle: gesture");
-    text(metadata,650,537,ink(rose),"Square: test   Circle: back");
+    text(metadata,682,487,ink(cream),front::shortcut_names[unsigned(selected.dual)],false,242);
+    text(small,650,517,ink(sunflower),front::shortcut_names[editor_action],false,274);
+    text(metadata,650,80,ink(rose),"@l_r_focus_triangle_gesture");
+    text(metadata,650,537,ink(rose),"@square_test_circle_back");
 }
 
 void Menu::panel_page(Page shown,float x,float alpha,float focus,float focus_lift,unsigned active) const {
@@ -974,7 +1106,7 @@ void Menu::panel_page(Page shown,float x,float alpha,float focus,float focus_lif
     draw_card(left+2+inset,y+4,362-2*inset,h,tint(shadow));
     draw_card(left+inset,y+inset*.5f,362-2*inset,h-inset,tint(cream));
     for (unsigned i=0;i<rows(shown);++i) {
-        char value[36]{};
+        char value[192]{};
         const char* label_text=nullptr;
         float slider=-1;
         int toggle=-1;
@@ -984,7 +1116,7 @@ void Menu::panel_page(Page shown,float x,float alpha,float focus,float focus_lif
         const auto primary=tint(focused?deep:cream), secondary=tint(focused?burgundy:rose);
         switch(shown) {
         case Page::home: {
-            constexpr const char* labels[]{"Resume Game","Save State","Load State","Display","Controls","Audio","System","Credits","Exit Game"};
+            constexpr const char* labels[]{"@resume_game","@save_state","@load_state","@display","@controls","@audio","@system","@credits","@exit_game"};
             label_text=labels[i];
             category(i,left+18,top+21,primary);
             if (focused) {
@@ -997,15 +1129,15 @@ void Menu::panel_page(Page shown,float x,float alpha,float focus,float focus_lif
         case Page::save: case Page::load: {
             const auto& item=slots[i];
             const float raised=top-std::max(0.f,1-std::abs(focus_lift-i))*(settings.motion==0?3:0);
-            char date[36]="Empty";
-            if (item.occupied) std::snprintf(date,sizeof date,"Unreadable");
+            char date[36]="@empty";
+            if (item.occupied) l10n::format(date,sizeof date,"@unreadable");
             if (item.time) {
                 const auto time=static_cast<std::time_t>(item.time);
                 if (const auto* stamp=std::localtime(&time)) std::strftime(date,sizeof date,"%Y-%m-%d %H:%M",stamp);
             }
-            std::snprintf(value,sizeof value,"%02u",i+1);
+            l10n::format(value,sizeof value,"%02u",i+1);
             text(number,left+13,raised+39,primary,value);
-            text(label,left+58,raised+28,primary,item.occupied?"Saved game":"Empty slot");
+            text(label,left+58,raised+28,primary,item.occupied?"@saved_game":"@empty_slot");
             if (item.occupied) text(metadata,left+58,raised+51,secondary,date);
             const float px=left+278, py=raised+9;
             vita2d_draw_rectangle(px-2,py-2,64,44,secondary);
@@ -1016,33 +1148,33 @@ void Menu::panel_page(Page shown,float x,float alpha,float focus,float focus_lif
             continue;
         }
         case Page::display: {
-            constexpr const char* labels[]{"Display mode","Screen scale","Texture filter","Cinematic borders","Menu Style","Motion Effects",
-                "Shader","GBA Color Correction","Shader Intensity"};
-            constexpr const char* motion[]{"Full","Reduced","Off"};
-            const char* options[]{settings.enhanced?"Enhanced":"Normal",settings.fullscreen?"Fullscreen":"3x",
-                settings.linear?"Linear":"Nearest","",settings.menu_style?"Overlay":"Integrated",motion[settings.motion],
-                shaders[settings.shader],"",""};
-            label_text=labels[i]; std::snprintf(value,sizeof value,"%s",options[i]);
+            constexpr const char* labels[]{"@display_mode","@screen_scale","@texture_filter","@cinematic_borders","@menu_style","@motion_effects",
+                "@shader","@gba_color_correction","@shader_intensity","@gpu_boost"};
+            constexpr const char* motion[]{"@full","@reduced","@off"};
+            const char* options[]{settings.enhanced?"@enhanced":"@normal",settings.fullscreen?"@fullscreen":"3x",
+                settings.linear?"@linear":"@nearest","",settings.menu_style?"@overlay":"@integrated",motion[settings.motion],
+                settings.shader?shaders[settings.shader]:"@off","","",settings.gpu_boost==0?"@ask":settings.gpu_boost==1?"@automatic":"@off"};
+            label_text=labels[i]; l10n::format(value,sizeof value,"%s",options[i]);
             if (i==3) toggle=settings.borders;
             if (i==7) toggle=settings.gba_color;
             if (i==8) {
                 slider=settings.shader_intensity/100.f;
-                std::snprintf(value,sizeof value,"%u%%",unsigned(settings.shader_intensity));
+                l10n::format(value,sizeof value,"%u%%",unsigned(settings.shader_intensity));
             }
             break;
         }
         case Page::controls: {
-            constexpr const char* labels[]{"Button mappings","Left stick movement","Deadzone","Right stick shortcuts","Restore controls",
-                "Touch menu navigation","Touchscreen Shortcuts"};
+            constexpr const char* labels[]{"@button_mappings","@left_stick_movement","@deadzone","@right_stick_shortcuts","@restore_controls",
+                "@touch_menu_navigation","@touchscreen_shortcuts"};
             label_text=labels[i];
             if (i==1) toggle=settings.analog;
             if (i==2) {
-                std::snprintf(value,sizeof value,"%u%%",settings.deadzone*100/128);
+                l10n::format(value,sizeof value,"%u%%",settings.deadzone*100/128);
                 slider=(settings.deadzone-16)/96.f;
             }
-            if (i==3) std::snprintf(value,sizeof value,"%s",settings.shortcuts==0?"Off":settings.shortcuts==1?"Mode / Scale":"Scale / Mode");
+            if (i==3) l10n::format(value,sizeof value,"%s",settings.shortcuts==0?"@off":settings.shortcuts==1?"@mode_scale":"@scale_mode");
             if (i==5) toggle=settings.touchscreen;
-            if (i==6) std::snprintf(value,sizeof value,"Edit >");
+            if (i==6) l10n::format(value,sizeof value,"@edit");
             break;
         }
         case Page::mapping: {
@@ -1064,50 +1196,51 @@ void Menu::panel_page(Page shown,float x,float alpha,float focus,float focus_lif
             break;
         }
         case Page::audio: {
-            constexpr const char* labels[]{"Game Volume","Menu Music","Menu Music Volume","Menu Sound Effects","Sound Effects Volume",
-                "Fast-forward Audio","Fast-forward Volume"};
+            constexpr const char* labels[]{"@game_volume","@menu_music","@menu_music_volume","@menu_sound_effects","@sound_effects_volume",
+                "@fast_forward_audio","@fast_forward_volume"};
             label_text=labels[i];
             if (i==1 || i==3) toggle=i==1?settings.menu_music:settings.menu_effects;
-            else if (i==5) std::snprintf(value,sizeof value,"%s",settings.fast_audio?"Accelerated":"Muted");
+            else if (i==5) l10n::format(value,sizeof value,"%s",settings.fast_audio?"@accelerated":"@muted");
             else {
                 const unsigned gain=i==2?settings.music_volume:i==4?settings.effects_volume:
                     i==6?settings.fast_volume:settings.mute?0:settings.volume;
-                std::snprintf(value,sizeof value,"%u%%",gain);
+                l10n::format(value,sizeof value,"%u%%",gain);
                 slider=gain/100.f;
             }
             break;
         }
         case Page::system: {
-            constexpr const char* labels[]{"Restart Game","Exit Game","FPS display","Diagnostics","Startup Intro","Restore defaults",
-                "Fast-forward Speed","Fast-forward Frameskip","Auto-resume","Auto-save Interval","Auto-save Notifications"};
+            constexpr const char* labels[]{"@restart_game","@exit_game","@fps_display","@diagnostics","@startup_intro","@restore_defaults",
+                "@fast_forward_speed","@fast_forward_frameskip","@auto_resume","@auto_save_interval","@auto_save_notifications","@language"};
             label_text=labels[i];
             if (i==2) toggle=settings.fps;
             if (i==3) toggle=settings.diagnostics;
             if (i==4) toggle=settings.startup_intro;
-            if (i==6) std::snprintf(value,sizeof value,"%ux",unsigned(settings.fast_speed));
+            if (i==6) l10n::format(value,sizeof value,"%ux",unsigned(settings.fast_speed));
             if (i==7) {
-                constexpr const char* modes[]{"Automatic","Aggressive","Off"};
-                std::snprintf(value,sizeof value,"%s",modes[settings.fast_frameskip]);
+                constexpr const char* modes[]{"@automatic","@aggressive","@off"};
+                l10n::format(value,sizeof value,"%s",modes[settings.fast_frameskip]);
             }
             if (i==8) {
-                constexpr const char* modes[]{"Off","Ask on Startup","Automatic"};
-                std::snprintf(value,sizeof value,"%s",modes[settings.auto_resume]);
+                constexpr const char* modes[]{"@off","@ask_on_startup","@automatic"};
+                l10n::format(value,sizeof value,"%s",modes[settings.auto_resume]);
             }
             if (i==9) {
-                std::snprintf(value,sizeof value,"%s",intervals[settings.auto_interval]);
+                l10n::format(value,sizeof value,"%s",intervals[settings.auto_interval]);
                 slider=settings.auto_interval/6.f;
             }
             if (i==10) toggle=settings.auto_notifications;
+            if(i==11)l10n::format(value,sizeof value,"%s",l10n::language_names[settings.language]);
             break;
         }
         case Page::confirm: case Page::credits: case Page::touch: return;
         }
-        const float baseline=top+(shown==Page::mapping?23:29);
-        const bool disabled=shown==Page::system && i>=9 && !settings.auto_resume;
+        const float baseline=top+(shown==Page::mapping?23:shown==Page::system?25:29);
+        const bool disabled=shown==Page::system && (i==9||i==10) && !settings.auto_resume;
         text(shown==Page::home?label:shown==Page::system && i==7?small:compact,left+(shown==Page::home?38:14),baseline,
-             disabled?opacity(rose,alpha*.4f):primary,label_text);
+             disabled?opacity(rose,alpha*.4f):primary,label_text,false,*value?185.f:toggle>=0?270.f:slider>=0?205.f:320.f);
         if (*value) text(shown==Page::mapping?metadata:small,left+346,
-            shown==Page::system && i==9?top+15:baseline,disabled?opacity(rose,alpha*.4f):secondary,value,true);
+            shown==Page::system && i==9?top+15:baseline,disabled?opacity(rose,alpha*.4f):secondary,value,true,140.f);
         if (toggle>=0) {
             const float p=shown==page && active==i?switch_fill.value(last):float(toggle);
             draw_card(left+297,top+13,48,17,disabled?opacity(rose,alpha*.15f):tint(focused?rose:deep));
@@ -1127,6 +1260,7 @@ void Menu::panel_page(Page shown,float x,float alpha,float focus,float focus_lif
 }
 
 void Menu::draw() {
+    if(showing_language_choice()){draw_language_choice();return;}
     validate_editor();
     if (showing_resume()) { draw_resume(); return; }
     if (position<=0 || !atlas) return;
@@ -1154,15 +1288,20 @@ void Menu::draw() {
         const float left=geometry.modal_x,top=geometry.modal_y;
         draw_card(left+3,top+5,w,h,opacity(shadow,a));
         draw_card(left,top,w,h,opacity(cream,a));
-        const char* verb=confirmation==Action::quick_load?"Load quick save?":confirmation==Action::save?"Overwrite slot?":confirmation==Action::erase?"Delete slot?":
-            confirmation==Action::restart?"Restart game?":"Exit game?";
-        const char* note=confirmation==Action::quick_load?"Current progress will be replaced.":confirmation==Action::save?"This replaces the current state.":confirmation==Action::erase?
-            "This removes the saved state.":confirmation==Action::restart?"Unsaved progress will be lost.":"Your battery save will be kept.";
-        if (mapping_dialog==MappingDialog::capture) {
-            text(small,left+20,top+24,opacity(deep,a),"Press the button you want to assign");
+        const char* verb=confirmation==Action::quick_load?"@load_quick_save":confirmation==Action::save?"@overwrite_slot":confirmation==Action::erase?"@delete_slot_56":
+            confirmation==Action::restart?"@restart_game_150":"@exit_game_73";
+        const char* note=confirmation==Action::quick_load?"@current_progress_will_be_replaced":confirmation==Action::save?"@this_replaces_the_current_state":confirmation==Action::erase?
+            "@this_removes_the_saved_state":confirmation==Action::restart?"@unsaved_progress_will_be_lost":"@your_battery_save_will_be_kept";
+        if (gpu_prompt_style) {
+            text(label,left+20,top+24,opacity(deep,a),"@boost_gpu_for_this_shader");
+            char clocks[80];l10n::format(clocks,sizeof clocks,"@current_d_mhz_recommended_d_mhz",gpu_current,gpu_recommended);
+            text(metadata,left+20,top+49,opacity(deep,a),clocks);
+            text(metadata,left+20,top+73,opacity(burgundy,a),"@higher_gpu_clocks_use_more_battery");
+        } else if (mapping_dialog==MappingDialog::capture) {
+            text(small,left+20,top+24,opacity(deep,a),"@press_the_button_you_want_to_assign");
             text(compact,left+20,top+49,opacity(deep,a),actions[confirmation_row]);
             char current[64];
-            std::snprintf(current,sizeof current,"Current: %s",names[settings.mapping[confirmation_row]]);
+            l10n::format(current,sizeof current,"@current_s",names[settings.mapping[confirmation_row]]);
             text(small,left+20,top+73,opacity(burgundy,a),current);
         } else if (mapping_dialog==MappingDialog::conflict) {
             unsigned first=0,count=0;
@@ -1171,13 +1310,13 @@ void Menu::draw() {
                     if (!count) first=i;
                     ++count;
                 }
-            char line[96];
-            std::snprintf(line,sizeof line,"%s is already assigned to",names[pending_button]);
+            char line[192];
+            l10n::format(line,sizeof line,"@s_is_already_assigned_to",names[pending_button]);
             text(small,left+20,top+24,opacity(deep,a),line);
-            if (count>1) std::snprintf(line,sizeof line,"%s (+%u others).",actions[first],count-1);
-            else std::snprintf(line,sizeof line,"%s.",actions[first]);
+            if (count>1) l10n::format(line,sizeof line,"@s_u_others",actions[first],count-1);
+            else l10n::format(line,sizeof line,"%s.",actions[first]);
             text(small,left+20,top+48,opacity(burgundy,a),line);
-            std::snprintf(line,sizeof line,"Assign it to %s as well?",actions[confirmation_row]);
+            l10n::format(line,sizeof line,"@assign_it_to_s_as_well",actions[confirmation_row]);
             text(small,left+20,top+73,opacity(deep,a),line);
             bool guest=confirmation_row<10,shortcut=confirmation_row>=10;
             for (unsigned i=0;i<settings.mapping.size();++i) if (settings.mapping[i]==pending_button) {
@@ -1185,22 +1324,22 @@ void Menu::draw() {
                 shortcut|=i>=10;
             }
             if (guest && shortcut)
-                text(metadata,left+20,top+195,opacity(burgundy,a),"Warning: also runs a frontend shortcut.");
+                text(metadata,left+20,top+195,opacity(burgundy,a),"@warning_also_runs_a_frontend_shortcut");
         } else {
             text(heading,left+20,top+43,opacity(deep,a),verb);
             text(small,left+20,top+73,opacity(burgundy,a),note);
         }
         const float pick=opening?focus:0;
         if (mapping_dialog==MappingDialog::capture)
-            text(small,left+20,top+118,opacity(burgundy,a),"Tap Cancel, or close with START+SELECT");
+            text(small,left+20,top+118,opacity(burgundy,a),"@tap_cancel_or_close_with_start_select");
         else {
             draw_card(left+13,top+89+pick*48,w-26,42,opacity(burgundy,a));
             text(label,left+27,top+118,opacity(pick<.5f?cream:deep,a),
-                mapping_dialog==MappingDialog::conflict?"Assign anyway":"Confirm");
+                gpu_prompt_style?"@boost_gpu":mapping_dialog==MappingDialog::conflict?"@assign_anyway":"@confirm");
         }
         if (mapping_dialog==MappingDialog::capture)
             draw_card(left+13,top+137,w-26,42,opacity(burgundy,a));
-        text(label,left+27,top+166,opacity(pick>=.5f?cream:deep,a),"Cancel");
+        text(label,left+27,top+166,opacity(pick>=.5f?cream:deep,a),gpu_prompt_style?"@keep_current_clock":"@cancel");
     } else {
         if (t<1) panel_page(outgoing,x-distance*blend,1-blend,outgoing_row,outgoing_row,outgoing_row);
         panel_page(page,x+distance*(1-blend),blend,focus,lift.value(last),row);
@@ -1214,50 +1353,50 @@ void Menu::draw() {
             char others[128]{};
             const auto shared=shared_actions(row);
             const bool shortcut=(row<10 && (shared&0xc00)) || (row>=10 && (shared&0x3ff));
-            std::snprintf(others,sizeof others,"%s",shortcut?"Shortcut conflict: ":"Also: ");
+            l10n::format(others,sizeof others,"%s",shortcut?"@shortcut_conflict":"@also");
             bool first=true;
             for (unsigned i=0;i<settings.mapping.size();++i) if (shared&(1u<<i)) {
                 const auto used=std::strlen(others);
-                if (used+std::strlen(actions[i])>39) { std::strcat(others," ..."); break; }
-                std::snprintf(others+used,sizeof others-used,"%s%s",first?"":", ",actions[i]);
+                if (used+std::strlen(l10n::tr(actions[i]))+5>=sizeof others || measure(metadata,others)>265) { std::strcat(others," ..."); break; }
+                l10n::format(others+used,sizeof others-used,"%s%s",first?"":", ",actions[i]);
                 first=false;
             }
             if (shared) text(metadata,x+26,482,sunflower,others);
-            text(metadata,x+26,501,rose,"Shared buttons trigger every assignment.");
+            text(metadata,x+26,501,rose,"@shared_buttons_trigger_every_assignment");
         }
     }
     if (page==Page::home && !busy && !toast) {
-        constexpr const char* tips[]{"Return to your game","Capture your progress","Return to a saved moment",
-            "Adjust the picture and menu","Make the buttons yours","Mix game and menu audio","Manage the application","Meet the people behind it","Close Mother 3"};
+        constexpr const char* tips[]{"@return_to_your_game","@capture_your_progress","@return_to_a_saved_moment",
+            "@adjust_the_picture_and_menu","@make_the_buttons_yours","@mix_game_and_menu_audio","@manage_the_application","@meet_the_people_behind_it","@close_mother_3"};
         text(small,x+26,490,rose,tips[row]);
     }
     if (busy || toast) {
-        const bool success=status && std::strcmp(status,"Complete")==0;
+        const bool success=status && std::strcmp(status,"@complete")==0;
         const float a=busy?1:entering(progress(last,toast_start,duration(180000)));
         const float shake=settings.motion==0 && !busy && !success
             ? std::sin(progress(last,toast_start,160000)*19.f)*4*(1-progress(last,toast_start,160000)) : 0;
         const float left=x+26+shake+(settings.motion==0?12*(1-a):0);
         draw_card(left,461,362,35,opacity(deep,a));
-        text(small,left+11,485,opacity(success?sunflower:cream,a),busy?"Working...":status);
+        text(small,left+11,485,opacity(success?sunflower:cream,a),busy?"@working":status);
     }
     const float gx=footer(0).x+6;
     const bool capturing=page==Page::confirm && mapping_dialog==MappingDialog::capture;
     if (capturing) {
-        text(small,x+26,524,cream,"Physical buttons assign; touch cancels");
+        text(small,x+26,524,cream,"@physical_buttons_assign_touch_cancels");
     } else if (page==Page::credits) {
         vita_glyph(4,gx,515,cream);
-        text(small,gx+17,524,cream,"Scroll");
+        text(small,gx+17,524,cream,"@scroll");
     } else {
         vita_glyph(0,gx,518,cream);
-        text(small,gx+17,524,cream,"Select");
+        text(small,gx+17,524,cream,"@select");
     }
     if (!capturing) {
         vita_glyph(1,footer(1).x+12,518,cream);
-        text(small,footer(1).x+29,524,cream,"Back");
+        text(small,footer(1).x+29,524,cream,"@back");
     }
     if (page==Page::save || page==Page::load) {
         vita_glyph(10,footer(2).x+9,518,cream);
-        text(small,footer(2).x+26,524,cream,"Delete slot");
+        text(small,footer(2).x+26,524,cream,"@delete_slot");
     }
     if (clipped) vita2d_disable_clipping();
 }
@@ -1265,16 +1404,16 @@ void Menu::draw() {
 void Menu::draw_fps(float fps) const {
     if (!settings.fps) return;
     char value[28];
-    std::snprintf(value,sizeof value,"%.1f FPS",fps);
+    l10n::format(value,sizeof value,"@1f_fps",fps);
     text(metadata,14,speed_badge.value(last)>0?74:22,cream,value);
 }
 
 int Menu::row_step(Page shown) {
-    return shown==Page::system?35:shown==Page::save || shown==Page::load?72:shown==Page::mapping?32:
+    return shown==Page::display?38:shown==Page::system?32:shown==Page::save || shown==Page::load?72:shown==Page::mapping?32:
         shown==Page::home || shown==Page::display || shown==Page::system?43:47;
 }
 int Menu::row_height(Page shown) {
-    return shown==Page::system?33:shown==Page::save || shown==Page::load?65:shown==Page::mapping?30:
+    return shown==Page::display?36:shown==Page::system?30:shown==Page::save || shown==Page::load?65:shown==Page::mapping?30:
         shown==Page::home || shown==Page::display || shown==Page::system?40:42;
 }
 Menu::Layout Menu::layout() const {
@@ -1316,6 +1455,13 @@ std::uint8_t* Menu::slider_value() {
 float Menu::slider_offset(Page shown) { return shown==Page::audio?276:234; }
 float Menu::slider_width(Page shown) { return shown==Page::audio?44:shown==Page::system?112:80; }
 Action Menu::touch(const front::TouchEvent& event) {
+    if(showing_language_choice()){
+        if(event.released && event.tap && event.point.x>=269 && event.point.x<=683){
+            if(language_stage==1 && event.point.y>=248 && event.point.y<354){language_row=event.point.y>=306;return input(SCE_CTRL_CROSS);}
+            if(language_stage==2)return input(SCE_CTRL_CROSS);
+        }
+        return Action::none;
+    }
     validate_editor();
     if (page==Page::touch && open && !busy) { editor_touch(event); return Action::none; }
     if (showing_resume()) {

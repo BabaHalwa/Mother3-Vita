@@ -16,6 +16,7 @@ unsigned m3_gxm_failures();
 }
 #endif
 #include "quick_menu.h"
+#include "localization.h"
 #include "persistence.h"
 #include "logging.h"
 #ifdef GPSP_WIDESCREEN
@@ -54,12 +55,12 @@ extern std::uint16_t palette_ram_converted[], io_registers[], oam_ram[];
 
 namespace {
 constexpr char log_path[] = "ux0:data/mother3/gpsp-native.log";
-constexpr char directory[] = "ux0:data/mother3";
+char directory[192] = "ux0:data/mother3";
 constexpr char rom[] = "ux0:data/mother3/mother3.gba";
 constexpr char bios[] = "ux0:data/mother3/gba_bios.bin";
-constexpr char save[] = "ux0:data/mother3/mother3-gpsp.sav";
-constexpr char previous_save[] = "ux0:data/mother3/mother3-gpsp.sav.bak";
-constexpr char pending_save[] = "ux0:data/mother3/mother3-gpsp.sav.tmp";
+char save[256] = "ux0:data/mother3/mother3-gpsp.sav";
+char previous_save[256] = "ux0:data/mother3/mother3-gpsp.sav.bak";
+char pending_save[256] = "ux0:data/mother3/mother3-gpsp.sav.tmp";
 constexpr unsigned width = 240, height = 160;
 constexpr std::size_t save_size = 64 * 1024;
 constexpr std::uint64_t clock_hz = 16777216, frame_ticks = 280896;
@@ -111,7 +112,7 @@ std::uint64_t last_audio_production, worst_production_gap, late_frames, pacing_r
 struct DrawPoolStats {
     unsigned capacity=0,remaining=0,peak=0,editor_peak=0,editor_draw_peak=0,transition_peak=0,editor_frames=0;
     void log(char* output,std::size_t size) const {
-        std::snprintf(output,size,"drawing_pool capacity=%u remaining=%u peak=%u editor_peak=%u editor_draw_peak=%u transition_peak=%u editor_frames=%u failures=%u\n",
+        l10n::format(output,size,"drawing_pool capacity=%u remaining=%u peak=%u editor_peak=%u editor_draw_peak=%u transition_peak=%u editor_frames=%u failures=%u\n",
             capacity,remaining,peak,editor_peak,editor_draw_peak,transition_peak,editor_frames,
 #ifdef GPSP_WIDESCREEN
             m3_gxm_failures()
@@ -274,6 +275,19 @@ struct Storage {
     }
 } storage;
 diagnostic::Events diagnostic_events;
+front::GpuBoost gpu_boost(scePowerGetGpuClockFrequency,scePowerSetGpuClockFrequency,
+    [](const char* event,int requested,int actual,int result,int owned) {
+        diagnostic_events.add("gpu_clock event=%s requested_mhz=%d actual_mhz=%d result=%08x owned=%d\n",
+                              event,requested,actual,unsigned(result),owned);
+    });
+bool gpu_ui_ready=false;
+void sync_gpu_boost() {
+    if(paused)return;
+    if(const int answer=menu.take_gpu_decision())gpu_boost.answer(answer>0);
+    gpu_boost.configure(menu.settings.shader,menu.settings.gpu_boost);
+    if(gpu_ui_ready&&gpu_boost.pending())menu.ask_gpu_boost(gpu_boost.actual(),gpu_boost.recommendation());
+}
+
 
 struct FrameCost {
     unsigned cpu, wait, upload, draw, present, audio, cache, cache_calls, wake_late, total, resample;
@@ -294,6 +308,8 @@ bool environment(unsigned command, void* data) {
         static_cast<retro_log_callback*>(data)->log = core_log;
         return true;
     case RETRO_ENVIRONMENT_GET_SYSTEM_DIRECTORY:
+        *static_cast<const char**>(data) = "ux0:data/mother3";
+        return true;
     case RETRO_ENVIRONMENT_GET_SAVE_DIRECTORY:
         *static_cast<const char**>(data) = directory;
         return true;
@@ -383,7 +399,7 @@ void video(const void* pixels, unsigned w, unsigned h, std::size_t pitch) {
     const float previous_border=cinematic.width();
     const auto signal = m3wide::cinematic_signal(pixels!=nullptr);
     if (use_canvas) cinematic.update(signal, sceKernelGetProcessTimeWide(), display_mode == m3wide::Mode::enhanced,
-                                    menu.settings.borders,pixels!=nullptr);
+                                    menu.settings.borders,pixels!=nullptr,fast_forward ? menu.settings.fast_speed : 1);
 #endif
 #ifdef GPSP_WIDESCREEN
     // Event-only tracing is automatic in this local diagnostic build.
@@ -394,7 +410,8 @@ void video(const void* pixels, unsigned w, unsigned h, std::size_t pitch) {
             (unsigned(signal.pause)<<5)|(unsigned(signal.battle)<<6)|(unsigned(signal.immediate)<<7)|
             (unsigned(signal.scripted)<<8)|(unsigned(signal.exploration)<<9)|(unsigned(signal.playable)<<10)|
             (unsigned(state.camera_snap)<<11)|(unsigned(state.mixed_frame)<<12)|(unsigned(state.room_current)<<13)|
-            (unsigned(state.uses_field)<<14)|(unsigned(cinematic.closing())<<15)|(unsigned(signal.render_gap)<<16);
+            (unsigned(state.uses_field)<<14)|(unsigned(cinematic.closing())<<15)|(unsigned(signal.render_gap)<<16)|
+            (unsigned(signal.encounter)<<17)|(unsigned(signal.encounter_flash)<<18);
         const unsigned endpoint=cinematic.width()==0?0:cinematic.width()==float(m3wide::margin)?2:1;
         static unsigned previous_flags=~0u,previous_endpoint=~0u,previous_map=~0u,previous_mode=~0u,previous_pending=0,previous_epoch=~0u;
         static const char* previous_reason="";
@@ -402,12 +419,12 @@ void video(const void* pixels, unsigned w, unsigned h, std::size_t pitch) {
             state.map!=previous_map || state.mode!=previous_mode || state.room_epoch!=previous_epoch ||
             std::strcmp(previous_reason,cinematic.reason());
         if(policy_changed || (pixels && (flags!=previous_flags || state.empty_pending!=previous_pending))){
-            diagnostic_events.add("border_event frame=%u map=%04x game=%u engine=%u motion=%s target=%s reason=%s border=%.2f->%.2f eligible=%u ready=%u gap=%u cue=%u scripted=%u explore=%u playable=%u immediate=%u camera_snap=%u uses_field=%u mixed=%u epochs=%u/%u scanlines=%u layers=%x required=%x pending_empty=%x margins_valid=%u sunflower=%u pause=%u battle=%u rendered=%u\n",
+            diagnostic_events.add("border_event frame=%u map=%04x game=%u engine=%u motion=%s target=%s reason=%s border=%.2f->%.2f eligible=%u ready=%u gap=%u cue=%u scripted=%u explore=%u playable=%u immediate=%u camera_snap=%u uses_field=%u mixed=%u epochs=%u/%u scanlines=%u layers=%x required=%x pending_empty=%x margins_valid=%u sunflower=%u pause=%u battle=%u encounter=%u flash=%u encounter_y=%u battle_rows=%u rendered=%u\n",
                 wide_frame_clock,state.map,state.mode,state.engine,cinematic.width()>previous_border?"closing":cinematic.width()<previous_border?"opening":"hold",cinematic.closing()?"native":"wide",cinematic.reason(),
                 previous_border,cinematic.width(),unsigned(state.eligible),unsigned(signal.ready),unsigned(signal.render_gap),
                 unsigned(signal.cue),unsigned(signal.scripted),unsigned(signal.exploration),unsigned(signal.playable),unsigned(signal.immediate),
                 unsigned(state.camera_snap),unsigned(state.uses_field),unsigned(state.mixed_frame),state.frame_epoch,state.room_epoch,
-                m3wide::gpsp_wide_scanlines,state.layers,(io_registers[0]>>8)&14,state.empty_pending,unsigned(state.margins_valid),unsigned(state.sunflower),unsigned(signal.pause),unsigned(signal.battle),unsigned(pixels!=nullptr));
+                m3wide::gpsp_wide_scanlines,state.layers,(io_registers[0]>>8)&14,state.empty_pending,unsigned(state.margins_valid),unsigned(state.sunflower),unsigned(signal.pause),unsigned(signal.battle),unsigned(signal.encounter),unsigned(signal.encounter_flash),signal.encounter_scanline,signal.battle_scanlines,unsigned(pixels!=nullptr));
             previous_flags=flags;previous_endpoint=endpoint;previous_map=state.map;previous_mode=state.mode;
             previous_pending=state.empty_pending;previous_reason=cinematic.reason();previous_epoch=state.room_epoch;
         }
@@ -508,6 +525,8 @@ void audio_sample(std::int16_t left, std::int16_t right) {
 }
 
 void apply_settings() {
+    l10n::select(menu.settings.interface_language(roms::active?unsigned(roms::active->language):0),roms::active?roms::active->language:roms::Language::en);
+    if(gpu_ui_ready)sync_gpu_boost();
     resume_clock.set_interval(menu.settings.auto_interval);
     storage.automatic_enabled.store(menu.settings.auto_resume!=0,std::memory_order_release);
     if (!menu.settings.auto_resume) resume_clock.reset();
@@ -515,7 +534,7 @@ void apply_settings() {
     const unsigned volume=menu.settings.mute?0:menu.settings.volume;
     audio.set_volume(fast_forward?volume*menu.settings.fast_volume/100:volume);
 #ifdef GPSP_WIDESCREEN
-    display_mode=menu.settings.enhanced ? m3wide::Mode::enhanced : m3wide::Mode::normal;
+    display_mode=menu.settings.enhanced && roms::active && roms::active->profile ? m3wide::Mode::enhanced : m3wide::Mode::normal;
 #endif
     const auto filter=menu.settings.linear ? SCE_GXM_TEXTURE_FILTER_LINEAR : SCE_GXM_TEXTURE_FILTER_POINT;
     vita2d_texture_set_filters(texture,filter,filter);
@@ -530,28 +549,28 @@ void frontend_shortcut(front::Shortcut action) {
     switch (action) {
     case A::none: return;
     case A::menu: menu.open_page(quick::Page::home); break;
-    case A::fast_forward: set_fast_forward(!fast_forward); menu.notify(fast_forward?"Fast-forward On":"Normal speed"); break;
+    case A::fast_forward: set_fast_forward(!fast_forward); menu.notify(fast_forward?"@fast_forward_on":"@normal_speed"); break;
     case A::fast_speed: {
         menu.settings.fast_speed=2+(menu.settings.fast_speed-1)%4;
         if (fast_forward) speed_changed=true;
         changed=true;
-        char value[48]; std::snprintf(value,sizeof value,"Fast-forward limit: %ux",unsigned(menu.settings.fast_speed));
+        char value[48]; l10n::format(value,sizeof value,"@fast_forward_limit",unsigned(menu.settings.fast_speed));
         menu.notify(value); break;
     }
-    case A::widescreen: menu.settings.enhanced^=1; changed=true; menu.notify(menu.settings.enhanced?"Enhanced display":"Normal display"); break;
-    case A::scale: menu.settings.fullscreen^=1; changed=true; menu.notify("Screen Scale Changed"); break;
-    case A::shader: menu.settings.shader=(menu.settings.shader+1)%8; changed=true; menu.notify("Shader Changed"); break;
-    case A::color: menu.settings.gba_color^=1; changed=true; menu.notify(menu.settings.gba_color?"GBA Color Correction On":"GBA Color Correction Off"); break;
-    case A::audio: menu.settings.mute^=1; changed=true; menu.notify(menu.settings.mute?"Audio Muted":"Audio Unmuted"); break;
+    case A::widescreen: menu.settings.enhanced^=1; changed=true; menu.notify(menu.settings.enhanced?"@enhanced_display":"@normal_display"); break;
+    case A::scale: menu.settings.fullscreen^=1; changed=true; menu.notify("@screen_scale_changed"); break;
+    case A::shader: menu.settings.shader=front::cycle_shader(menu.settings.shader); changed=true; menu.notify("@shader_changed"); break;
+    case A::color: menu.settings.gba_color^=1; changed=true; menu.notify(menu.settings.gba_color?"@gba_color_correction_on":"@gba_color_correction_off"); break;
+    case A::audio: menu.settings.mute^=1; changed=true; menu.notify(menu.settings.mute?"@audio_muted":"@audio_unmuted"); break;
     case A::save_menu: menu.open_page(quick::Page::save); break;
     case A::load_menu: menu.open_page(quick::Page::load); break;
     case A::quick_save:
         if (storage.thread<0 || storage.busy.load(std::memory_order_acquire) || storage.job_ready)
-            menu.notify("Storage busy - try again");
-        else { menu_action=quick::Action::quick_save; menu.notify("Saving Quick State..."); }
+            menu.notify("@storage_busy_try_again");
+        else { menu_action=quick::Action::quick_save; menu.notify("@saving_quick_state"); }
         break;
     case A::quick_load: menu.confirm_quick_load(); break;
-    case A::fps: menu.settings.fps^=1; changed=true; menu.notify(menu.settings.fps?"FPS Display On":"FPS Display Off"); break;
+    case A::fps: menu.settings.fps^=1; changed=true; menu.notify(menu.settings.fps?"@fps_display_on":"@fps_display_off"); break;
     default: return;
     }
     if (changed) { menu.dirty=true; apply_settings(); }
@@ -641,6 +660,8 @@ std::int16_t input_state(unsigned port, unsigned device, unsigned, unsigned id) 
 
 int power_event(int, int, int flags, void*) {
     if (flags & (SCE_POWER_CB_APP_SUSPEND | SCE_POWER_CB_SYSTEM_SUSPEND)) {
+        gpu_boost.suspend();
+        menu.cancel_gpu_prompt();
         paused = true;
         pause_changed = true;
     }
@@ -714,11 +735,11 @@ void complete_storage_job() {
                 if (job.success) menu.open=false;
             }
             if (job.success && !job.quick) update_slot(job.slot);
-            if (job.quick) menu.notify(job.success?(job.action==quick::Action::save?"Quick Saved":"Quick Loaded"):"Quick State Failed");
-            menu.status=job.success ? "Complete" : "Could not complete the state operation";
+            if (job.quick) menu.notify(job.success?(job.action==quick::Action::save?"@quick_saved":"@quick_loaded"):"@quick_state_failed");
+            menu.status=job.success ? "@complete" : "@could_not_complete_the_state_operation";
         }
         if (job.write_settings && !job.settings_saved) {
-            menu.status="Could not write settings";
+            menu.status="@could_not_write_settings";
         }
         storage.job_ready=false;
         menu.busy=false;
@@ -742,7 +763,7 @@ void service_menu_storage(bool scan) {
         return;
     }
     if (storage.thread<0) {
-        if (action!=quick::Action::none) menu.status="Storage worker unavailable";
+        if (action!=quick::Action::none) menu.status="@storage_worker_unavailable";
         return;
     }
     const bool save_flash=menu_save_pending && std::memcmp(saved.data(),battery,save_size)!=0;
@@ -761,8 +782,8 @@ void service_menu_storage(bool scan) {
     menu.dirty=false;
     if (job.action==quick::Action::save) {
         if (!last_texture || !retro_serialize(job.state.data(),job.state.size())) {
-            menu.status="No gameplay frame available";
-            if (job.quick) menu.notify("Quick Save Unavailable");
+            menu.status="@no_gameplay_frame_available";
+            if (job.quick) menu.notify("@quick_save_unavailable");
             menu.dirty|=job.write_settings;
             return;
         }
@@ -898,7 +919,7 @@ void startup_resume() {
 void play() {
     front::start_touch();
     storage.start();
-    diagnostic_events.add("build=border-policy-fix bounded_diagnostics=1 storage_thread=%08x\n",unsigned(storage.thread));
+    diagnostic_events.add("build=v2.2 bounded_diagnostics=1 storage_thread=%08x\n",unsigned(storage.thread));
     storage.job.state.resize(retro_serialize_size());
     bool slots_scanned=false;
     if (!menu.init()) vita::startup_checkpoint("quick menu font unavailable");
@@ -907,7 +928,40 @@ void play() {
     const auto callback = sceKernelCreateCallback("gpSP power", 0, power_event, nullptr);
     const int power_slot = callback < 0 ? callback : scePowerRegisterCallback(callback);
     if (power_slot < 0) std::fprintf(stderr, "power callback registration failed: %08x\n", unsigned(power_slot));
+    if(menu.show_language_choice()){
+        audio.close(true);media::start_menu_audio();front::reset_touch();
+        SceCtrlData pad{};sceCtrlPeekBufferPositive(0,&pad,1);
+        unsigned held=pad.buttons;bool release_gate=held!=0;
+        bool choice_submitted=false;
+        while(menu.showing_language_choice()){
+            sceKernelCheckCallback();
+            if(pause_changed){pause_changed=false;if(paused)media::suspend_menu_audio();else media::start_menu_audio();release_gate=true;front::reset_touch();}
+            if(paused){sceKernelDelayThreadCB(10000);continue;}
+            const auto now=sceKernelGetProcessTimeWide();menu.animate(now);
+            sceCtrlPeekBufferPositive(0,&pad,1);
+            const auto pressed=release_gate?0:pad.buttons&~held;held=pad.buttons;if(!held)release_gate=false;
+            menu.input(pressed);menu.touch(front::poll_touch(now));
+            if(!choice_submitted && !menu.settings.needs_language_choice(unsigned(roms::active->language))){
+                auto& job=storage.job;job.write_settings=true;job.settings=menu.settings;
+                if(storage.thread>=0){storage.job_ready=true;storage.submit();}else job.run();
+                choice_submitted=true;
+            }
+            media::update_menu_audio(menu.settings,true,menu.take_sound());
+            if(rendered)vita2d_wait_rendering_done();
+            present();sceKernelDelayThreadCB(16667);
+        }
+        // No guest execution has started. Persist on the worker before proceeding.
+        auto& job=storage.job;
+        if(storage.thread>=0){storage.drain();storage.job_ready=false;}
+        if(job.settings_saved)menu.dirty=false;else vita::startup_checkpoint("language choice persistence failed");
+        job.write_settings=false;
+        media::stop_menu_audio();audio.open(audio_rate);apply_settings();
+        suppress_input=true;previous_pad=pad.buttons;front::reset_touch();
+    }
     startup_resume();
+    if(!paused)gpu_boost.resume();
+    gpu_ui_ready=true;
+    sync_gpu_boost();
     front::SpeedClock schedule;
     schedule.reset(sceKernelGetProcessTimeWide(),1);
     auto& deadline=schedule.deadline;
@@ -921,7 +975,7 @@ void play() {
     unsigned display_samples=0;
     const auto display_key=[] {
         return unsigned(menu.settings.shader)*256+unsigned(menu.settings.gba_color)*128+
-               menu.settings.shader_intensity;
+               menu.settings.shader_intensity+1024*unsigned(std::max(0,gpu_boost.actual()));
     };
     unsigned display_sample_key=display_key();
 #endif
@@ -944,6 +998,7 @@ void play() {
             front::reset_touch(); menu.cancel_touch();
             fast_frameskip.reset();
             pause_changed = false;
+            if(paused)gpu_boost.suspend();else gpu_boost.resume();
             persist_on_pause_or_exit(paused);
             if (paused) {
                 if (menu_audio) media::suspend_menu_audio();
@@ -964,6 +1019,7 @@ void play() {
         if (paused) { sceKernelDelayThreadCB(10000); continue; }
         const auto ui_start=sceKernelGetProcessTimeWide();
         poll_input();
+        sync_gpu_boost();
         resume_clock.sample(ui_start,!menu.open && menu.position<=0 && !menu_audio,menu.settings.auto_resume!=0);
         if (menu.open!=previous_menu_open) {
             previous_menu_open=menu.open;
@@ -1148,11 +1204,14 @@ void play() {
                         unsigned(timings.present/timed_frames),unsigned(timings.wait/timed_frames));
                     audio.log(output);
 #ifdef GPSP_WIDESCREEN
-                    output->print("display shader=%u gba_color=%u intensity=%u samples=%u draw_avg_us=%u gpu_wait_avg_us=%u\n",
+                    gpu_boost.sample();
+                    output->print("display shader=%u gba_color=%u intensity=%u samples=%u draw_avg_us=%u gpu_wait_avg_us=%u gpu_policy=%u gpu_recommended_mhz=%d gpu_requested_mhz=%d gpu_actual_mhz=%d gpu_owned=%u gpu_result=%08x\n",
                                  unsigned(menu.settings.shader),unsigned(menu.settings.gba_color),
                                  unsigned(menu.settings.shader_intensity),display_samples,
                                  unsigned(display_draw_us/std::max(1u,display_samples)),
-                                 unsigned(display_wait_us/std::max(1u,display_samples)));
+                                 unsigned(display_wait_us/std::max(1u,display_samples)),unsigned(menu.settings.gpu_boost),
+                                 gpu_boost.recommendation(),gpu_boost.requested(),gpu_boost.actual(),
+                                 unsigned(gpu_boost.owned()),unsigned(gpu_boost.result()));
                     display_draw_us=display_wait_us=display_samples=0;
 #endif
                     output->print( "pacing audio_max_gap_us=%llu late_frames=%llu rebases=%llu\n",
@@ -1218,9 +1277,16 @@ void play() {
             }
         }
     }
+    gpu_boost.shutdown();
     if (menu_audio) media::stop_menu_audio();
     front::stop_touch();
     persist_on_pause_or_exit();
+    // Persist the final verified restoration through the existing log worker.
+    if(storage.thread>=0&&diagnostic_events.pending()) {
+        diagnostic::Buffer output(storage.log.data(),storage.log.size());
+        diagnostic_events.flush(output);output.finish();
+        storage.save_pending=false;storage.submit();
+    }
     storage.stop();
     if (rendered) vita2d_wait_rendering_done();
     for (auto& slot : menu.slots) if (slot.thumbnail) vita2d_free_texture(slot.thumbnail);
@@ -1266,7 +1332,10 @@ extern "C" int __wrap_sceKernelSyncVMDomain(SceUID block, void* address, SceSize
 
 int main() {
     vita::start_log(log_path);
-    if (!validate(rom, 32 * 1024 * 1024, persistence::rom_crc) || !validate(bios, 16384, persistence::bios_crc)) return 1;
+    roms::Fingerprint fingerprint;
+    roms::active=roms::identify(rom,fingerprint);
+    const bool bios_ok=validate(bios,16384,persistence::bios_crc);
+    std::fprintf(stderr,"ROM id=%s size=%u crc=%08x sha256=%s header=%u profile=%u\n",roms::active?roms::active->id:"unsupported",unsigned(fingerprint.size),fingerprint.crc,fingerprint.sha256,unsigned(fingerprint.valid_header),roms::active?roms::active->profile:0);
     graphics_ready = vita2d_init_advanced(1024 * 1024) == 1;
     if (!graphics_ready) {
         vita::startup_checkpoint("startup failed: GXM");
@@ -1278,6 +1347,31 @@ int main() {
     vita2d_set_vblank_wait(0);
     sceCtrlSetSamplingMode(SCE_CTRL_MODE_ANALOG);
     persistence::load_settings(menu.settings,&menu.dirty);
+    l10n::select(menu.settings.interface_language(roms::active?unsigned(roms::active->language):0),roms::active?roms::active->language:roms::Language::en);
+    if(!roms::active||!bios_ok){
+        if(menu.init()){
+            SceCtrlData pad{};bool released=false;
+            do{
+                vita2d_start_drawing();vita2d_clear_screen();
+                menu.draw_startup_error(!bios_ok,fingerprint.crc,unsigned(fingerprint.size));
+                vita2d_end_drawing();vita2d_swap_buffers();
+                sceCtrlPeekBufferPositive(0,&pad,1);if(!pad.buttons)released=true;
+                sceKernelDelayThreadCB(16667);
+            }while(!released||!(pad.buttons&(SCE_CTRL_CROSS|SCE_CTRL_CIRCLE)));
+            vita2d_wait_rendering_done();menu.shutdown();
+        }
+        vita2d_fini();return 1;
+    }
+    std::snprintf(directory,sizeof directory,"%s",roms::progress_root(*roms::active));
+    std::snprintf(save,sizeof save,"%s/mother3-gpsp.sav",directory);
+    std::snprintf(previous_save,sizeof previous_save,"%s/mother3-gpsp.sav.bak",directory);
+    std::snprintf(pending_save,sizeof pending_save,"%s/mother3-gpsp.sav.tmp",directory);
+    sceIoMkdir("ux0:data/mother3/variants",0777);sceIoMkdir(directory,0777);
+    persistence::select_rom(roms::active->crc,directory);
+    storage.job=persistence::Job{};
+#ifdef GPSP_WIDESCREEN
+    m3wide::select_profile(roms::active->profile);
+#endif
     // Finish firmware playback and close its decoder before gpSP opens the VM domain.
     intro_skip_held=menu.settings.startup_intro && media::play_intro();
 #ifdef GPSP_WIDESCREEN
@@ -1302,7 +1396,7 @@ int main() {
         if (battery && retro_get_memory_size(RETRO_MEMORY_SAVE_RAM) >= save_size) {
             std::memcpy(saved.data(), battery, save_size);
             if (!load_save(save) && !load_save(previous_save) &&
-                !load_save("ux0:data/mother3/mother3.srm") && !load_save("ux0:data/mother3/mother3.sav"))
+                !(roms::active->crc==0xe73b0f7du && (load_save("ux0:data/mother3/mother3.srm") || load_save("ux0:data/mother3/mother3.sav"))))
                 std::memcpy(saved.data(), battery, save_size);
             texture = vita2d_create_empty_texture_format(width, height, SCE_GXM_TEXTURE_FORMAT_R5G6B5);
             if (texture) {

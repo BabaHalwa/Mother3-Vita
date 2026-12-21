@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: GPL-2.0-only */
 #pragma once
+#include <vector>
 #include <psp2/ctrl.h>
 #include <vita2d.h>
 #include <array>
@@ -7,6 +8,7 @@
 #include "frontend_input.h"
 #include "touch_shortcuts.h"
 #include "auto_save_notice.h"
+#include "gpu_boost.h"
 
 namespace quick {
 inline constexpr unsigned chord = SCE_CTRL_START | SCE_CTRL_SELECT;
@@ -21,7 +23,7 @@ struct Settings {
     std::uint8_t enhanced=1, fullscreen=1, linear=0, borders=1;
     std::uint8_t analog=1, deadzone=64, shortcuts=0, volume=100, mute=0, fps=0, diagnostics=1;
     std::uint8_t menu_style=0, motion=0;
-    std::uint8_t startup_intro=1, menu_music=1, music_volume=42, menu_effects=1, effects_volume=55;
+    std::uint8_t startup_intro=1, menu_music=1, music_volume=100, menu_effects=1, effects_volume=100;
     std::uint8_t shader=0, gba_color=0, shader_intensity=100;
     std::uint8_t touchscreen=1, touch_shortcuts=1;
     std::uint8_t fast_speed=2, fast_audio=1, fast_volume=65;
@@ -30,6 +32,11 @@ struct Settings {
     std::uint8_t auto_interval=5;
     front::TouchConfig touch;
     std::uint8_t auto_notifications=1;
+    std::uint8_t gpu_boost=0; // Ask / Automatic / Off; appended for migration.
+    std::uint8_t language=0; // Automatic ROM / eight manual language overrides.
+    std::array<std::uint8_t,8> language_choices{}; // 0 unseen, 1 English, 2 native; shared by Standard/HQ.
+    bool needs_language_choice(unsigned detected) const { return detected>0 && detected<8 && !language_choices[detected]; }
+    unsigned interface_language(unsigned detected) const { return language?language:detected<8 && language_choices[detected]==1?1:0; }
     bool valid() const;
     bool repair_touch();
 };
@@ -60,12 +67,15 @@ public:
     std::array<Slot, 5> slots;
     Slot resume_slot;
     void show_resume();
+    bool show_language_choice();
+    bool showing_language_choice() const;
     bool showing_resume() const;
     bool dirty=false;
     bool busy=false;
     const char* status=nullptr;
     unsigned slot=0;
     bool init();
+    void draw_startup_error(bool bios_error,unsigned crc,unsigned bytes) const;
     void shutdown();
     void toggle();
     void animate(std::uint64_t now);
@@ -86,6 +96,9 @@ public:
     void cancel_touch();
     void open_page(Page next);
     void confirm_quick_load();
+    bool ask_gpu_boost(int current,int recommended);
+    int take_gpu_decision();
+    void cancel_gpu_prompt();
     void notify(const char* message);
     void draw_feedback() const;
     void auto_save_started();
@@ -96,6 +109,9 @@ public:
 private:
     Page page=Page::home, previous=Page::home, outgoing=Page::home;
     Action confirmation=Action::none;
+    bool gpu_prompt=false,gpu_prompt_style=false,gpu_return_to_game=false;
+    int gpu_current=0,gpu_recommended=0,gpu_answer=0;
+    void finish_gpu_prompt(bool accepted);
     enum class MappingDialog { none, capture, conflict };
     MappingDialog mapping_dialog=MappingDialog::none;
     unsigned pending_button=0;
@@ -115,6 +131,10 @@ private:
     bool resume_prompt=false;
     unsigned resume_choice=0;
     void draw_resume() const;
+    void draw_language_choice() const;
+    Tween language_animation;
+    unsigned language_stage=0,language_row=1;
+    std::uint64_t language_message_end=0;
     Tween editor_animation,layout_animation,icon_selection,icon_row;
     unsigned editor_zone=0,editor_gesture=1,editor_action=0,editor_section=0,old_layout=0;
     bool editor_testing=false;
@@ -146,13 +166,19 @@ private:
     std::uint64_t touch_time=0;
     const char* current_status=nullptr;
     vita2d_texture* atlas=nullptr;
+    vita2d_texture* unicode_atlas=nullptr;
     vita2d_texture* gradient=nullptr;
     vita2d_texture* card=nullptr;
     vita2d_texture* icons=nullptr;
     struct Glyph { std::uint16_t x,y; std::uint8_t w,h; std::int8_t left,top; std::uint16_t advance; };
     std::array<std::array<Glyph,95>,7> glyphs{};
+    std::vector<std::uint32_t> unicode_codes;
+    std::array<std::vector<Glyph>,7> unicode_glyphs;
     enum Face { title, heading, label, compact, small, metadata, number };
-    void text(Face face, float x, float y, unsigned color, const char* value, bool right=false) const;
+    bool load_unicode();
+    const Glyph& glyph(Face face,std::uint32_t code) const;
+    float measure(Face face,const char* value) const;
+    void text(Face face, float x, float y, unsigned color, const char* value, bool right=false,float max_width=0) const;
     void panel_page(Page shown, float x, float alpha, float focus, float focus_lift, unsigned active) const;
     void draw_card(float x, float y, float w, float h, unsigned color) const;
     Action handle_input(unsigned pressed);

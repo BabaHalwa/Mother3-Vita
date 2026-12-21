@@ -15,7 +15,7 @@ static struct DisplayProgram {
     SceGxmShaderPatcherId id;
     SceGxmFragmentProgram *fragment;
     const SceGxmProgramParameter *geometry, *controls;
-} display_programs[8];
+} display_programs[5];
 
 static void destroy_display_program(struct DisplayProgram *program) {
     if (program->fragment) sceGxmShaderPatcherReleaseFragmentProgram(shaderPatcher,program->fragment);
@@ -25,7 +25,7 @@ static void destroy_display_program(struct DisplayProgram *program) {
 }
 
 void m3_display_fini(void) {
-    for (unsigned i=0;i<8;++i) destroy_display_program(&display_programs[i]);
+    for (unsigned i=0;i<5;++i) destroy_display_program(&display_programs[i]);
     if (palette_texture) vita2d_free_texture(palette_texture);
     palette_texture=NULL;
 }
@@ -39,7 +39,7 @@ void m3_display_init(void) {
     vita2d_texture_set_filters(palette_texture,SCE_GXM_TEXTURE_FILTER_POINT,SCE_GXM_TEXTURE_FILTER_POINT);
 
     unsigned available=0;
-    for (unsigned i=0;i<8;++i) {
+    for (unsigned i=0;i<5;++i) {
         char path[32];
         snprintf(path,sizeof(path),"app0:shaders/%u.gxp",i);
         FILE *file=fopen(path,"rb");
@@ -70,7 +70,7 @@ void m3_display_init(void) {
 bool m3_display_draw(const vita2d_texture *texture,float x,float y,float scale,
                      unsigned mode,bool color,unsigned intensity) {
     if (!intensity) mode=0;
-    if (mode>=8 || (!color && !mode) || !palette_texture) return false;
+    if (mode>=5 || (!color && !mode) || !palette_texture) return false;
     const struct DisplayProgram *program=&display_programs[mode];
     if (!texture || !program->fragment || !program->controls || !vita2d_get_linear_indices()) return false;
     const float w=vita2d_texture_get_width(texture),h=vita2d_texture_get_height(texture);

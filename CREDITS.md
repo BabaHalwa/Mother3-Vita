@@ -9,6 +9,24 @@ BabaHalwa — development, interface, enhancements, menu music and sound effects
 - Shigesato Itoi, Nobuhiro Imagawa, Shogo Sakai, Nintendo, HAL Laboratory, Brownie Brown and the original MOTHER 3 development team. [Original staff credits](https://raido.moe/staff/gba/gba_mother_3.html)
 - Clyde "Tomato" Mandelin, JeffMan, Chewy, Lorenzooone and the MOTHER 3 Fan Translation Team. [Team credits](https://mother3.fobby.net/or/) · [English patch updates](https://github.com/Lorenzooone/M3_Eng_1_3)
 
+## Additional supplied translation variants
+
+The compatibility manifest identifies exact user-supplied patched files. Patches, ROMs and game assets are not bundled.
+
+- Spanish v1.21: Jimmytrius and Danionel. [Patch project](https://github.com/DanionelP/Mother-3-Spanish-Translation)
+- French v1.9: Mother VF team. [Project](http://mother3vf.free.fr/)
+- German v1.2: Madokami. [Patch releases](https://github.com/Madokamiiiiii/Mother3German/releases)
+- Brazilian Portuguese v1.0: EarthBound Brasil. [Translation project listing](https://github.com/JumpmanFR/MotherInternational)
+- Italian v1.2: snifit. [Project and full team credits](https://snifit.altervista.org/mother-3-in-italiano/)
+- Polish v1.1: Voxar. [Maintainer's translation credits](https://github.com/JumpmanFR/MotherInternational)
+- Russian v1.06: ThatOneMeganium. [Patch project](https://github.com/ThatOneMeganium/Mother3RUS)
+- Optional HQ Audio patch: MusicTheorist. [Patch releases](https://github.com/MusicTheorist/MOTHER-3-HQ-Audio/releases)
+
+## Additional implementation notices
+
+- Brad Conte's public-domain SHA-256 implementation, pinned at `cfbde48414baacf51fc7c74f275190881f037d32`, is used only for exact file identity. [Source](https://github.com/B-Con/crypto-algorithms/tree/cfbde48414baacf51fc7c74f275190881f037d32)
+- DejaVu Sans supplements the unchanged Fredoka / Pixelify Sans ASCII atlas where those fonts lack Unicode glyphs. Bitstream Vera and DejaVu notices are retained in `gpsp-native/fonts/dejavu-LICENSE.txt` and the VPK.
+
 ## Engine, libraries and tools
 
 - gpSP by Exophase, notaz, davidgfnet and the gpSP and Libretro contributors, pinned at `6d362f608b1ea758062c8a0720f921946229ecf6`. The Vita frontend and the gpSP integration are provided under GPL-2.0. [gpSP source and license](https://github.com/libretro/gpsp/tree/6d362f608b1ea758062c8a0720f921946229ecf6)

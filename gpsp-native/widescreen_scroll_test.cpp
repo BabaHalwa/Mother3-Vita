@@ -55,6 +55,7 @@ static bool ready() {
     return m3wide::cinematic_signal().ready;
 }
 int main() {
+    m3wide::select_profile(1);
     for(unsigned phase=0;phase<16;++phase) {
         setup(phase);
         for(int start : {-22,240}) {

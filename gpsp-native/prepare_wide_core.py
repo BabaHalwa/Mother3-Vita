@@ -38,6 +38,7 @@ extern int gpsp_wide_measure;
 void gpsp_wide_begin(void);
 unsigned gpsp_wide_clock(void);
 bool gpsp_wide_center_ui(void);
+bool gpsp_wide_party_hud_object(unsigned attr0, unsigned attr2);
 void gpsp_wide_text(unsigned bg, int x, unsigned y, unsigned count, unsigned char *pixels);
 bool gpsp_wide_sky(unsigned bg);
 unsigned gpsp_wide_sky_x(int x);
@@ -82,6 +83,9 @@ edit('  // Tile mode has 4 and 8 bpp modes.', '''  if (gpsp_wide_sky(layer)) {
   // Tile mode has 4 and 8 bpp modes.''')
 edit('(start * dx)', '((s32(start) + wide_bias) * dx)', 2)
 edit('(start * dy)', '((s32(start) + wide_bias) * dy)', 2)
+edit('    u16 obj_attr1 = eswap16(oamentry->attr1);', '''    u16 obj_attr1 = eswap16(oamentry->attr1);
+    if (wide_pass && gpsp_wide_party_hud_object(obj_attr0, eswap16(oamentry->attr2)))
+      continue;''')
 edit('.obj_x = (s32)((u32)obj_attr1 << 23) >> 23,', '''.obj_x = (wide_pass && (obj_attr1 & 511) < 262
                 ? (s32)(obj_attr1 & 511) : (s32)((u32)obj_attr1 << 23) >> 23) - wide_bias,''')
 edit('static void order_obj(u32 video_mode)', 'static void order_obj(u32 video_mode, bool margins = false)')
@@ -224,7 +228,8 @@ source = source[position:]
 edit('    thumb_base_cycles();', '''    thumb_base_cycles();
 
 #if defined(VITA) && defined(ARM_ARCH)
-    switch (pc) {
+    extern int gpsp_wide_profile;
+    if (gpsp_wide_profile) switch (pc) {
     case 0x080106cc:  // room graphics and decompressed tile data
     case 0x0801de30: case 0x0801df88:  // scripted camera pans
     case 0x0801e2ac: case 0x0801e8fc:  // camera follow and directed movement

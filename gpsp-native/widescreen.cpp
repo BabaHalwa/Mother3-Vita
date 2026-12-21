@@ -12,6 +12,7 @@ extern std::uint8_t ewram[], iwram[], vram[];
 extern std::uint16_t palette_ram_converted[], io_registers[], oam_ram[];
 extern std::uint32_t reg[];
 int gpsp_wide_enabled = 1;
+int gpsp_wide_profile = 0;
 int gpsp_wide_allow_actors = 1;
 int gpsp_wide_measure = 0;
 unsigned gpsp_wide_scanlines = 0, gpsp_wide_render_us = 0;
@@ -212,6 +213,43 @@ bool battle_engine(Memory memory) {
     return memory.ewram[engine_mode] == 8;
 }
 
+// v1.3a normal contacts publish MODE_ENCOUNTER / effect 5 before the exit
+// request; script command 8C instead requests a type-1 battle from MODE_SCRIPT.
+// The overworld stays inside dispatcher 5 after returning from battle. Mode
+// 8 is a new encounter there too; mode 9 with battle tilemaps is only return.
+bool encounter_entry(Memory memory) {
+    const unsigned engine = memory.ewram[engine_mode];
+    if (engine < 2 || engine > 7) return false;
+    const unsigned mode = memory.ewram[game_mode];
+    const bool exiting = memory.ewram[overworld_exit] == 1;
+    return (memory.ewram[0x47e0] == 0 && word(memory.ewram + 0xb55c) == 5 &&
+            (mode == 8 || (mode == 9 && exiting && !battle_text_layout(memory)))) ||
+           (memory.ewram[0x47e0] == 1 && mode == 1 && exiting &&
+            (memory.ewram[game_mode + 0x9d14] & 1));
+}
+
+struct EncounterScanout {
+    bool entry = false, affected = false;
+    unsigned first = height, battle_rows = 0;
+} encounter_scanout;
+
+void observe_encounter_scanline() {
+    const Memory memory{ewram, vram, palette_ram_converted, io_registers, oam_ram};
+    const unsigned y = memory.io[3];
+    if (y >= height) return;
+    if (encounter_entry(memory)) {
+        encounter_scanout.entry = true;
+        // BG0 is already enabled during anticipation, before BLDCNT becomes
+        // 1e41. Never wait for that later palette/blending phase to mask it.
+        if (memory.io[0] & 0x100) {
+            encounter_scanout.affected = true;
+            encounter_scanout.first = std::min(encounter_scanout.first, y);
+        }
+    }
+    if (battle_engine(memory) && battle(memory) && !(memory.io[0] & 128))
+        ++encounter_scanout.battle_rows;
+}
+
 enum Warning : unsigned { bad_layout = 1, unsure_map = 2, clipped_map = 4, incomplete = 8, mismatch = 16 };
 struct FieldRow {
     Layer layer;
@@ -399,6 +437,7 @@ bool dedicated_ui(Memory memory) {
 } // namespace
 
 extern "C" void gpsp_wide_begin() {
+    encounter_scanout = {};
     warnings = 0;
     uses_field = false;
     validated_fields = 0;
@@ -411,7 +450,24 @@ extern "C" void gpsp_wide_begin() {
     for (auto& row : rows) row.seen_y = row.y = height;
 }
 
-extern "C" bool gpsp_wide_center_ui() { return centered_ui; }
+extern "C" bool gpsp_wide_center_ui() {
+    // Existing per-scanline callback, before any layer/window dispatch. This
+    // observes scanout only; all PPU sampling/compositing remains v2.1.1.
+    observe_encounter_scanline();
+    return centered_ui;
+}
+
+extern "C" bool gpsp_wide_party_hud_object(unsigned attr0,unsigned attr2) {
+    // The status digits occupy OBJ 14C00..157FF/palette 14, and names
+    // 15800..15FFF/palette 15. Keep their native clipping, including names
+    // whose last glyph is deliberately positioned beyond x=239.
+    if(!gpsp_wide_profile || ewram[engine_mode]<2 || ewram[engine_mode]>7 ||
+       (!(ewram[0x195e2]&2) && word(vram+0x6000)!=0xd2c0) || (io_registers[4]&0xff8c)!=0x0c08 ||
+       (io_registers[0]&7) || (attr0&0x2000))return false;
+    const unsigned tile=attr2&1023,palette=attr2>>12;
+    return (palette==14 && tile>=0x260 && tile<0x2c0) ||
+           (palette==15 && tile>=0x2c0 && tile<0x300);
+}
 
 static bool sunflower_sky_layout() {
     const auto memory = live_memory();
@@ -527,6 +583,16 @@ extern "C" void gpsp_wide_text(unsigned bg, int start, unsigned y, unsigned coun
     // A field's live ring only covers the native screen. When its map cannot
     // be established, leave the strip transparent instead of wrapping that ring.
     const bool field_signature = bg > 0 && field_tilemaps(memory);
+    // SELECT's party cards are BG0, not OBJ. Their 256-wide map at 06006000
+    // wraps the cards back into our side strips. The UI flag can clear
+    // before the closing frame's VRAM/OAM DMA, so also recognize its live
+    // tilemap's D2C0 blank. The HUD loader uses palette 13 and
+    // characters 2C0..37F (0600D800..0600EFFF). Clip only those UI tiles.
+    const bool party_hud = gpsp_wide_profile && bg == 0 &&
+        (start + int(count) <= 0 || start >= int(native_width)) &&
+        memory.ewram[engine_mode] >= 2 && memory.ewram[engine_mode] <= 7 &&
+        ((memory.ewram[0x195e2] & 2) || word(memory.vram+0x6000)==0xd2c0) && !(memory.io[0] & 7) &&
+        (control & 0xff8c) == 0x0c08;
     // Project signed live scroll changes from the verified world origin.
     const auto delta = [](int live, int anchor) { return int(unsigned(live - anchor + 256) & 511) - 256; };
     const int left = field ? row.layer.world_x + delta(hw.hofs, row.layer.hofs) : hw.hofs;
@@ -557,7 +623,8 @@ extern "C" void gpsp_wide_text(unsigned bg, int start, unsigned y, unsigned coun
             const unsigned tile = 32 * ((vy >> 3) & 31) + ((vx >> 3) & 31);
             entry = word(memory.vram + ((hw.screen + screen + 2 * tile) & 0xffff));
         }
-        if (entry < 0) {
+        if (entry < 0 || (party_hud && (entry & 0xf000) == 0xd000 &&
+                         (entry & 1023) >= 0x2c0 && (entry & 1023) < 0x380)) {
             if (field) warnings |= clipped_map;
             std::fill_n(output + i, span, std::uint8_t{0});
             i += span;
@@ -581,6 +648,7 @@ extern "C" void gpsp_wide_text(unsigned bg, int start, unsigned y, unsigned coun
 }
 
 extern "C" void gpsp_wide_actor(unsigned pc) {
+    if(!gpsp_wide_profile)return;
     if (pc == 0x080106cc) { ++room_epoch; return; }
     if (has_pc(pc, {0x0801de30, 0x0801df88, 0x0801e2ac, 0x0801e8fc, 0x08020790})) {
         if (ewram[game_mode] == 1) {
@@ -681,6 +749,8 @@ const char* mode_name(Mode mode) {
     return names[static_cast<unsigned>(mode)];
 }
 
+void select_profile(unsigned profile){gpsp_wide_profile=profile==1;reset_after_state();}
+
 void reset_after_state() {
     set_sky_reveal(0);
     pending={};
@@ -716,19 +786,28 @@ CinematicSignal cinematic_signal(bool rendered) {
     const bool ready = captured && (in_battle ||
         (!(memory.io[0] & 128) && (field_ready || (!field && !pause && !native_scene))));
     const bool scripted = !in_battle && !pause && mode == 1;
+    // Keep a transition seen anywhere in this rendered frame, even if the
+    // guest enters battle or changes registers before the video callback.
+    // Never retain observations across an unrendered/disabled-margin frame.
+    const bool encounter = encounter_entry(memory) || (captured && encounter_scanout.entry);
+    const bool encounter_flash = (captured && encounter_scanout.affected) ||
+        (encounter_entry(memory) && (memory.io[0] & 0x100));
     const CinematicSignal result{scripted, !in_battle && !pause &&
         (scripted_cue || (scripted && (ewram[game_mode + 1] & 16))),
         !in_battle && (native_scene || (!pause && camera_snap)),
         overworld && mode == 0, ready, startup,
         (overworld && field && (mode == 0 || mode == 1)) ||
             (in_battle && battle(memory) && !(memory.io[0] & 128)), pause, in_battle,
-        field && (!room_current || (rendered && !field_ready))};
+        field && (!room_current || (rendered && !field_ready)), encounter, encounter_flash,
+        in_battle && battle(memory) && !(memory.io[0] & 128) &&
+            captured && encounter_scanout.battle_rows == height,
+        captured ? encounter_scanout.first : height, captured ? encounter_scanout.battle_rows : 0};
     signal_camera_snap = camera_snap;
     scripted_cue = camera_snap = false;
     return result;
 }
 
-void CinematicBorders::update(CinematicSignal signal, std::uint64_t now, bool enhanced, bool animate, bool rendered) {
+void CinematicBorders::update(CinematicSignal signal, std::uint64_t now, bool enhanced, bool animate, bool rendered, unsigned guest_speed) {
     if (signal.startup || signal.immediate || signal.render_gap) can_reveal_=false;
     else if (rendered) can_reveal_=signal.ready;
     if (!rendered) signal.ready=can_reveal_;
@@ -738,12 +817,31 @@ void CinematicBorders::update(CinematicSignal signal, std::uint64_t now, bool en
         reason_ = "startup";
         position_ = duration;
         closing_ = true;
-        started_ = paused_ = latched_ = false;
+        started_ = paused_ = latched_ = encounter_pending_ = false;
         exploration_frames_ = 0;
         return;
     }
     started_ |= signal.playable;
+    if (enhanced && signal.encounter) {
+        reason_ = "encounter-entry";
+        encounter_pending_ = closing_ = true;
+        // Close in 60 ms at 1x, inside the verified five-frame warning.
+        // Scale only this closing animation for fast-forward; opening and
+        // every other cinematic/menu transition retain their normal 350 ms.
+        const unsigned close_us = 60000 / std::clamp(guest_speed, 1u, 5u);
+        const unsigned step = std::min<std::uint64_t>(duration, std::uint64_t(elapsed) * duration / close_us);
+        // Restoring into an effect / a late trigger has no animation budget.
+        position_ = (!animate || signal.encounter_flash) ? duration : std::min(duration, position_ + step);
+        return;
+    }
     if (signal.battle) {
+        if (enhanced && encounter_pending_ && !(rendered && signal.ready && signal.battle_background)) {
+            reason_ = "encounter-battle-prepare";
+            position_ = duration;
+            closing_ = false; // Keep preparing new margins, never reuse the flash.
+            return;
+        }
+        encounter_pending_ = false;
         reason_ = enhanced ? "battle" : "manual-normal";
         latched_ = paused_ = false;
         closing_ = !enhanced;
@@ -752,6 +850,7 @@ void CinematicBorders::update(CinematicSignal signal, std::uint64_t now, bool en
         else if (started_ && signal.ready) position_ -= std::min(position_, elapsed);
         return;
     }
+    encounter_pending_ = false;
     if (signal.cue) latched_ = true;
     if (signal.cue || signal.scripted || signal.immediate || !signal.exploration) exploration_frames_ = 0;
     else if (latched_ && ++exploration_frames_ >= 6) latched_ = false;

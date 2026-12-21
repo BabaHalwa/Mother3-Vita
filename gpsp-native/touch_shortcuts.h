@@ -5,9 +5,9 @@
 namespace front {
 enum class Shortcut : std::uint8_t { none, menu, fast_forward, fast_speed, widescreen, scale,
     shader, color, audio, save_menu, load_menu, quick_save, quick_load, fps, count };
-inline constexpr const char* shortcut_names[]{"None","Open Quick Menu","Toggle Fast-forward","Cycle Fast-forward Speed",
-    "Toggle Widescreen","Toggle Screen Scale","Cycle Shader","GBA Color Correction","Toggle Game Audio",
-    "Open Save State Menu","Open Load State Menu","Quick Save","Quick Load","Toggle FPS Display"};
+inline constexpr const char* shortcut_names[]{"@none","@open_quick_menu","@toggle_fast_forward","@cycle_fast_forward_speed",
+    "@toggle_widescreen","@toggle_screen_scale","@cycle_shader","@gba_color_correction","@toggle_game_audio",
+    "@open_save_state_menu","@open_load_state_menu","@quick_save","@quick_load","@toggle_fps_display"};
 struct ZoneRect { float x,y,w,h; };
 inline unsigned zone_count(unsigned layout) { return layout>=5?0:layout==0?2:layout==1?4:layout==4?6:3; }
 inline ZoneRect zone_rect(unsigned layout,unsigned zone) {

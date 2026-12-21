@@ -25,7 +25,7 @@ int main() {
         menu.input(SCE_CTRL_LEFT);tick();assert(menu.settings.auto_interval==expected);
     }
     front::TouchEvent drag;
-    drag.point={783,88+9*35.f+25};drag.pressed=drag.held=true;
+    drag.point={783,88+9*32.f+25};drag.pressed=drag.held=true;
     menu.touch(drag); drag.pressed=false;drag.point.x=894;menu.touch(drag);
     assert(menu.settings.auto_interval==6);
     drag.point.x=783;menu.touch(drag);assert(menu.settings.auto_interval==0);

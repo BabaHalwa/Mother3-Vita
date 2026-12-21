@@ -9,6 +9,7 @@ std::uint32_t reg[64]{};
 void gpsp_wide_actor(unsigned);
 }
 int main(){
+    m3wide::select_profile(1);
     using namespace m3wide;
     CinematicBorders bars;
     CinematicSignal explore{false,false,false,true,true,false,true};

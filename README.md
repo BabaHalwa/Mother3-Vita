@@ -1,17 +1,40 @@
 # Mother 3
 
-Mother 3 v2.1.1 is a standalone PlayStation Vita application for the English v1.3a fan translation. It uses gpSP's ARM dynarec and runs independently of RetroArch. This release includes the approved startup video, menu music, sound effects, LiveArea artwork and precompiled display shaders.
+**Mother 3 v2.2 ? Multilingual Update** is a standalone PlayStation Vita application using gpSP's ARM dynarec, independently of RetroArch. It supports eight translated ROMs and their HQ Audio variants, a localized native interface, isolated progress, true widescreen and native Vita controls. Approved startup media, artwork and compiled shaders are included.
 
-This maintenance update corrects the Chapter 6 sunflower sky, improves scenery continuity, and keeps cinematic borders stable during normal exploration.
+Changes since v2.1.1 include remembered first-run language selection, encounter-transition framing, SELECT party-status HUD clipping, optional shader-specific GPU Boost, shader cleanup and revised audio defaults. See the [changelog](CHANGELOG.md) and [full v2.2 notes](RELEASE_NOTES_v2.2.md).
 
 ## Installation and upgrading
 
-1. Install `Mother-3-v2.1.1.vpk` with VitaShell. The ARM dynarec requires unsafe homebrew permission.
-2. Apply the [English v1.3a translation](https://github.com/Lorenzooone/M3_Eng_1_3) to your own Japanese MOTHER 3 ROM. Rename the patched file `mother3.gba` (32 MiB, CRC32 `E73B0F7D`).
+1. Install `Mother-3-v2.2.vpk` with VitaShell. The ARM dynarec requires unsafe homebrew permission.
+2. Apply your chosen supported translation, and optionally its HQ Audio patch, to your own Japanese MOTHER 3 ROM. Rename the exact supported patched file `mother3.gba` (32 MiB). The English v1.3a Standard CRC32 remains `E73B0F7D`.
 3. Copy it and your own `gba_bios.bin` (16 KiB, CRC32 `81977335`) into `ux0:data/mother3/`.
 4. Launch **Mother 3**. No RetroArch installation or PC preparation is required.
 
 ROM and BIOS files are not included. The application name remains Mother 3 and the title ID remains `M3VT00007`. Install over the existing application to update; do not uninstall it first. Existing v2.0, v2.01 and experimental v2.02 settings migrate without resetting your other preferences. Back up `ux0:data/mother3/` before updating if you want a rollback copy.
+
+## Supported translations and language
+
+| Translation | Standard CRC32 | HQ Audio CRC32 |
+| --- | --- | --- |
+| English v1.3a | E73B0F7D | 789605CD |
+| Spanish v1.21 | B0A357F3 | 2F0E5D43 |
+| French v1.9 | 81429453 | 1EEF9EE3 |
+| German v1.2 (Madokami) | C285B3A6 | 5D28B916 |
+| Portuguese-BR v1.0 | 00508B53 | 9FFD81E3 |
+| Italian v1.2 (snifit) | 0752CE36 | 98FFC486 |
+| Polish v1.1 | B439DC34 | 2B94D684 |
+| Russian v1.06 | AF92CA7B | 303FC0CB |
+
+Both CRC32 and SHA-256 must match [the checked manifest](gpsp-native/rom_manifest.json); renamed or differently patched images are rejected. Revision labels come from the supplied patch identities, not the unchanged Japanese GBA header. The Italian `.zip.gba` file supplied for testing is a raw GBA image, not a ZIP archive. Obtain patches from the original projects linked in [Credits](CREDITS.md); no ROM download is provided.
+
+**System > Language** defaults to Automatic (ROM), with persistent overrides for English, Español, Français, Deutsch, Português (Brasil), Italiano, Polski and Русский. The native menus use UTF-8, with a compact offline Unicode font supplement. Game text is provided by the ROM's translation and is never changed by this setting. Credits shows the detected revision, Standard/HQ Audio identity and selected Enhanced compatibility profile.
+
+On first launch with each non-English ROM language, an animated dialog offers English or that language in its native spelling and shows the detected translation revision. Confirmation briefly explains **Quick Menu > System > Language** in the chosen language. Choices are remembered per language across Standard/HQ ROMs; Automatic (ROM) respects these remembered choices, while a manual Language override takes precedence. English ROMs do not prompt.
+
+The original English Standard installation keeps its legacy battery save and states. Every other identity, including English HQ Audio, keeps all progress beneath `ux0:data/mother3/variants/<manifest-id>/`: `mother3-gpsp.sav`, its backups, and `states/`. Preferences remain shared in the root `settings.dat`. Changing ROMs does not import saves or checkpoints from another variant; manual battery-save portability is not promised. State containers check the detected ROM identity, BIOS, pinned core, format and checksum. Existing English state formats remain valid.
+
+All sixteen variants passed host boot, sampled exploration, sunflower, pause, encounter/battle and state tests. See [the compatibility matrix](gpsp-native/MULTILINGUAL_COMPATIBILITY.md) for scope and outstanding physical Vita checks. HQ Audio is a ROM patch property, not an application switch. Its changes can affect game RNG, so identical Standard/HQ input streams need not produce identical battles. Subjective sound quality, rhythm battles and stock-clock throughput still need physical testing for this new matrix. No frontend audio or guest timing changes were introduced.
 
 ## Default controls
 
@@ -48,6 +71,8 @@ Gameplay gestures accept movement within one zone and distant second taps. A rel
 
 **Fast-forward Frameskip** offers Automatic, Aggressive and Off. It skips rendering work during fast-forward while continuing guest CPU, timers, interrupts, DMA and audio. Automatic aims for roughly 60 displayed FPS, reducing toward 30 when needed; Aggressive permits about 20. Normal-speed gameplay uses complete frames.
 
+New installations and **Restore Defaults** use 100% Game Volume, Menu Music Volume and Sound Effects Volume, with Fast-forward Volume at 65%. Existing saved volume preferences are preserved.
+
 **Audio > Fast-forward Audio** selects Accelerated or Muted. Accelerated is the default and plays faster, higher-pitched audio using filtered resampling adapted to achieved speed. Its separate volume defaults to 65% of normal game volume. Muted disables gameplay audio only during fast-forward. Ordinary gameplay audio and timing are unchanged. No mandatory overclocking is used.
 
 ## Auto-resume and saves
@@ -76,7 +101,11 @@ State restoration preserves the current battery save. Use in-game saves for port
 
 ## Display and presentation
 
-Normal and Enhanced modes, fullscreen and 3x scaling, Integrated and Overlay menus, animated cinematic/menu borders, battle widescreen and environmental rendering fixes are retained. Enhanced and fullscreen remain the defaults. Eight shader choices, combinable GBA color correction and shader intensity remain available under Display.
+Normal and Enhanced modes, fullscreen and 3x scaling, Integrated and Overlay menus, animated cinematic/menu borders, battle widescreen and environmental rendering fixes are retained. Enhanced and fullscreen remain the defaults. Display offers Off, LCD3x, zFast LCD, Sharp Bilinear and Scale2x, combinable GBA color correction and shader intensity. Retained shader IDs are unchanged. Removed xBR 2x Fast, Bicubic and CRT Easymode preferences migrate to Off without changing other settings.
+
+**Display > GPU Boost** offers Ask (default), Automatic and Off. Hardware-tested recommendations are 166 MHz for LCD3x and 222 MHz for Scale2x. Ask shows current/recommended frequencies and a battery-life warning; choose **Keep current clock** to use the shader without boosting. The same policy applies to touch shortcuts and saved shader preferences. Higher clocks can reduce battery life; CPU, BUS and XBAR clocks are never changed.
+
+Only verified, application-owned GPU changes are restored when changing shaders/policy, suspending or exiting. Externally configured higher clocks are preserved. A different clock reported by a clock-management plugin causes the application to relinquish ownership, without repeatedly overriding it. Ownership is checked against the last verified frequency; VitaSDK does not identify the source of an equal-frequency external write. Ask prompts again after resume; Automatic re-applies on resume unless an external override was observed. GPU calls and return-value semantics follow the [VitaSDK Power API](https://docs.vitasdk.org/group__ScePowerUser.html).
 
 ## Known limitations
 
@@ -86,4 +115,4 @@ Normal and Enhanced modes, fullscreen and 3x scaling, Integrated and Overlay men
 - Suspend checkpointing is best-effort. Keep normal in-game saves and backups.
 - Automatic diagnostics are written to `ux0:data/mother3/gpsp-native.log`.
 
-See the [v2.1.1 release notes](RELEASE_NOTES_v2.1.1.md), [build instructions](gpsp-native/README.md), [credits](CREDITS.md) and [GPL-2.0 license](COPYING). The release includes the matching corresponding-source archive. Included media and artwork retain their respective authors' rights; their inclusion does not relicense them under the GPL.
+See the [v2.2 release notes](RELEASE_NOTES_v2.2.md), [build instructions](gpsp-native/README.md), [credits](CREDITS.md) and [GPL-2.0 license](COPYING). The release includes the matching corresponding-source archive. Included media and artwork retain their respective authors' rights; their inclusion does not relicense them under the GPL.

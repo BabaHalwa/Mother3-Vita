@@ -139,7 +139,7 @@ int main() {
     job.run();
     bool repaired=false;
     assert(persistence::load_settings(migrated,&repaired) && repaired && migrated.valid());
-    assert(migrated.volume==37 && migrated.shader==6 && migrated.mapping==preserved &&
+    assert(migrated.volume==37 && migrated.shader==0 && migrated.mapping==preserved &&
            migrated.touch.layout==0 && migrated.touch.bindings[2][3].single==front::Shortcut::none);
     job.settings=migrated; job.run();
     assert(persistence::load_settings(migrated,&repaired) && !repaired);

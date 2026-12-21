@@ -1,5 +1,9 @@
 Mother 3 display shader notices
 
+Current runtime programs: 0 Off/color correction, 1 LCD3x, 2 zFast LCD,
+3 Sharp Bilinear and 4 Scale2x. Historical notices below are preserved for
+archived adapters; xBR, Bicubic and CRT programs are not packaged.
+
 LCD3x: Gigaherz, public domain.
 Sharp Bilinear Simple: rsn8887 and Themaister, public domain.
 zFast LCD: Copyright (C) 2017 Greg Hogan (SoltanGris42), GPL-2.0-or-later.

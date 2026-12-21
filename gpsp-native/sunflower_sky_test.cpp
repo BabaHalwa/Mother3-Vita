@@ -22,6 +22,7 @@ static unsigned original(unsigned x,unsigned y){
     return color?(entry>>12)*16+color:0;
 }
 int main(){
+    m3wide::select_profile(1);
     using namespace m3wide;
     put(0xc3ac,0x44);ewram[0x4848]=3;
     io_registers[0]=0x1e40;io_registers[6]=0x0e42;io_registers[7]=0x0f43;

@@ -14,7 +14,7 @@ git -C audit-src/gpsp-hybrid archive "$revision" | tar -x -C "$staging/audit-src
 printf '%s\n' "$revision" > "$staging/audit-src/gpsp-hybrid/REVISION"
 git -C audit-src/libvita2d archive "$vita2d_revision" | tar -x -C "$staging/audit-src/libvita2d" --exclude=sample
 cp -a gpsp-native "$staging/"
-cp COPYING README.md CREDITS.md RELEASE_NOTES_v2.1.md RELEASE_NOTES_v2.1.1.md "$staging/"
+cp .gitignore COPYING README.md CREDITS.md CHANGELOG.md RELEASE_NOTES_v2.1.md RELEASE_NOTES_v2.1.1.md RELEASE_NOTES_v2.2.md "$staging/"
 cp src/vita/logging.h "$staging/src/vita/"
 if [[ ${ZLIB_VITA_SOURCE:-} ]]; then
     mkdir -p "$staging/third-party/zlib-vita"
@@ -30,7 +30,7 @@ if [[ ${GPSP_RELEASE_ASSETS_DIR:-} ]]; then
     for file in icon0.png pic0.png livearea/contents/bg0.png livearea/contents/startup.png livearea/contents/template.xml; do
         cp "$GPSP_RELEASE_ASSETS_DIR/sce_sys/$file" "$staging/release-assets/sce_sys/$file"
     done
-    for index in {0..7}; do
+    for index in {0..4}; do
         cp "$GPSP_RELEASE_ASSETS_DIR/shaders/$index.cg" "$GPSP_RELEASE_ASSETS_DIR/shaders/$index.gxp" "$staging/release-assets/shaders/"
     done
 fi

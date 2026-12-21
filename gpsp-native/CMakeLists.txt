@@ -16,11 +16,15 @@ set(vita2d "${CMAKE_CURRENT_SOURCE_DIR}/../audit-src/libvita2d/libvita2d")
 set(vita "${CMAKE_CURRENT_SOURCE_DIR}/../src/vita")
 find_package(ZLIB REQUIRED)
 find_package(Python3 REQUIRED COMPONENTS Interpreter)
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
+    rom_manifest.json generate_rom_manifest.py locales/catalog.json locales/generate.py)
+execute_process(COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/generate_rom_manifest.py" COMMAND_ERROR_IS_FATAL ANY)
+execute_process(COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/locales/generate.py" COMMAND_ERROR_IS_FATAL ANY)
 set(safe_vita2d "${CMAKE_BINARY_DIR}/vita2d-safe")
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/prepare_vita2d.py")
 execute_process(COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/prepare_vita2d.py"
     "${vita2d}/source" "${safe_vita2d}" COMMAND_ERROR_IS_FATAL ANY)
-add_executable(mother3-gpsp main.cpp audio_output.cpp quick_menu.cpp persistence.cpp media.cpp touch_input.cpp)
+add_executable(mother3-gpsp main.cpp localization.cpp rom_variants.cpp third_party/sha256/sha256.c audio_output.cpp quick_menu.cpp persistence.cpp media.cpp touch_input.cpp)
 if(GPSP_WIDESCREEN)
     target_sources(mother3-gpsp PRIVATE "${safe_vita2d}/vita2d_draw_safe.c" "${safe_vita2d}/vita2d_texture_safe.c")
     set_source_files_properties(quick_menu.cpp shader_vita2d.c "${safe_vita2d}/vita2d_draw_safe.c"
@@ -43,7 +47,7 @@ if(GPSP_WIDESCREEN)
     set(package mother3-gpsp-wide.vpk)
     set(title M3VT00007)
     set(display_name "Mother 3")
-    set(app_version "02.11")
+    set(app_version "02.20")
 else()
     set(package mother3-gpsp.vpk)
     set(title M3VT00006)
@@ -52,7 +56,7 @@ else()
 endif()
 set(shader_files)
 if(GPSP_WIDESCREEN AND GPSP_SHADER_DIR)
-    foreach(shader RANGE 0 7)
+    foreach(shader RANGE 0 4)
         list(APPEND shader_files FILE "${GPSP_SHADER_DIR}/${shader}.gxp" "shaders/${shader}.gxp")
     endforeach()
 endif()
@@ -70,9 +74,6 @@ if(GPSP_PRIVATE_MEDIA_DIR)
             list(APPEND media_files FILE "${GPSP_PRIVATE_MEDIA_DIR}/${asset}" "media/${asset}")
         endif()
     endforeach()
-    if(EXISTS "${GPSP_PRIVATE_MEDIA_DIR}/CREDITS.md")
-        set(credits "${GPSP_PRIVATE_MEDIA_DIR}/CREDITS.md")
-    endif()
 endif()
 vita_create_vpk(${package} ${title} gpsp-eboot.bin VERSION "${app_version}" NAME "${display_name}"
     ${livearea_files}
@@ -83,7 +84,10 @@ vita_create_vpk(${package} ${title} gpsp-eboot.bin VERSION "${app_version}" NAME
     FILE "${vita2d}/../LICENSE" "licenses/vita2d.txt"
     FILE "${CMAKE_CURRENT_SOURCE_DIR}/licenses/zlib.txt" "licenses/zlib.txt"
     FILE "${CMAKE_CURRENT_SOURCE_DIR}/licenses/shaders.txt" "licenses/shaders.txt"
+    FILE "${CMAKE_CURRENT_SOURCE_DIR}/third_party/sha256/README.md" "licenses/sha256.txt"
     FILE "${CMAKE_CURRENT_SOURCE_DIR}/fonts/strawberry.bin" "fonts/strawberry.bin"
+    FILE "${CMAKE_CURRENT_SOURCE_DIR}/fonts/unicode.bin" "fonts/unicode.bin"
+    FILE "${CMAKE_CURRENT_SOURCE_DIR}/fonts/dejavu-LICENSE.txt" "licenses/dejavu.txt"
     FILE "${CMAKE_CURRENT_SOURCE_DIR}/fonts/fredoka-OFL.txt" "licenses/fredoka-OFL.txt"
     FILE "${CMAKE_CURRENT_SOURCE_DIR}/fonts/pixelifysans-OFL.txt" "licenses/pixelifysans-OFL.txt"
     FILE "${CMAKE_CURRENT_SOURCE_DIR}/../README.md" "README.md")

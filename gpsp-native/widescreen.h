@@ -51,10 +51,17 @@ struct CinematicSignal {
     bool pause = false;
     bool battle = false;
     bool render_gap = false;
+    bool encounter = false;
+    bool encounter_flash = false;
+    bool battle_background = false;
+    unsigned encounter_scanline = height;
+    unsigned battle_scanlines = 0;
 };
 
 CinematicSignal cinematic_signal(bool rendered=true);
 void reset_after_state();
+void select_profile(unsigned profile);
+extern "C" int gpsp_wide_profile;
 
 // Visible fraction of the expanded margins; zero keeps native sampling.
 void set_sky_reveal(float reveal);
@@ -73,7 +80,7 @@ RenderDebug render_debug();
 class CinematicBorders {
 public:
     void update(CinematicSignal signal, std::uint64_t now, bool enhanced = true, bool animate = true,
-                bool rendered = true);
+                bool rendered = true, unsigned guest_speed = 1);
     bool prepare_margins() const { return position_ < duration || !closing_; }
     float width() const;
     bool closing() const { return closing_; }
@@ -89,6 +96,7 @@ private:
     bool started_ = false;
     bool paused_ = false;
     bool can_reveal_ = false;
+    bool encounter_pending_ = false;
     const char* reason_ = "startup";
 };
 
