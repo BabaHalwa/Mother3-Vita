@@ -732,7 +732,7 @@ void complete_storage_job() {
         if (job.action!=quick::Action::none) {
             if (job.action==quick::Action::load && job.success) {
                 job.success=restore_checkpoint(job.state);
-                if (job.success) menu.open=false;
+                if (job.success) { if(job.quick)menu.open=false;else menu.manual_load_completed(); }
             }
             if (job.success && !job.quick) update_slot(job.slot);
             if (job.quick) menu.notify(job.success?(job.action==quick::Action::save?"@quick_saved":"@quick_loaded"):"@quick_state_failed");

@@ -4,6 +4,74 @@
 
 This Christmas update adds a personalized, fully localized HQ Audio warning, selectable confirmation sounds with previews and persistent preferences, lighter popup typography, credits updates and clearer ROM-validation diagnostics. It keeps the tested v2.2 gameplay runtime. See the [complete changelog](CHANGELOG.md) and [Christmas announcement and v2.3 notes](RELEASE_NOTES_v2.3.md).
 
+## ROM Patching Guide — start here
+
+You need a **user-owned Japanese MOTHER 3 ROM** and a translation **patch**, which contains changes rather than the complete game. No ROM or BIOS download is provided here. Keep an untouched backup of your original dump and work on a copy.
+
+### 1. Choose the exact supported translation
+
+These versions come from [rom_manifest.json](gpsp-native/rom_manifest.json), not whichever version happens to be newest on a project's website:
+
+| Language | Supported version | Patch project |
+| --- | --- | --- |
+| English | **1.3a** | [English translation / v1.3 maintenance project](https://github.com/Lorenzooone/M3_Eng_1_3/releases) |
+| Spanish | **1.21** | [Jimmytrius / Danionel](https://github.com/DanionelP/Mother-3-Spanish-Translation) |
+| French | **1.9** | [Mother VF](http://mother3vf.free.fr/) |
+| German | **1.2, Madokami** | [Mother3German releases](https://github.com/Madokamiiiiii/Mother3German/releases) |
+| Brazilian Portuguese | **1.0** | [EarthBound Brasil translation downloads](https://www.earthboundbrasil.com/p/download.html) |
+| Italian | **1.2, snifit** | [MOTHER 3 in Italiano](https://snifit.altervista.org/mother-3-in-italiano/) |
+| Polish | **1.1, Voxar** | [Voxar's translation project thread](https://grajpopolsku.pl/forum/viewtopic.php?t=3678) |
+| Russian | **1.06** | [Mother3RUS](https://github.com/ThatOneMeganium/Mother3RUS) |
+
+**Standard ROMs are strongly recommended on Vita.** HQ Audio can cause substantial slowdown and audio stuttering.
+
+### 2. Apply the patch
+
+1. Download the required **patch revision** from its project and read its included instructions. Extract the patch archive; do not download an already-patched game.
+2. Use a compatible patcher, such as [Rom Patcher JS](https://www.marcrobledo.com/RomPatcher.js/). Select your ROM as **ROM file**, then the translation patch as **Patch file**, and apply it. Keep the original unchanged and save the patched output separately.
+3. Follow the patch's stated input requirements. A full translation patch generally expects the original Japanese image; an incremental update may require a specific older translation instead. Do not force an input-checksum failure or enable checksum-repair options to disguise one.
+
+[Mother International](https://www.mother4ever.net/motherinternational/) ([project and supported-version list](https://github.com/JumpmanFR/MotherInternational)) is a convenient alternative when it offers the **exact revision and translator** above. Choose your user-owned ROM, the supported translation and **Standard audio**, then save the output. Its available versions can change: French 1.9.1 is not our supported French 1.9, and an older German release is not Madokami 1.2. If the exact revision is unavailable, use that translation's project release instead. Always verify the resulting file.
+
+### 3. Optional HQ Audio — verify the configuration, do not guess
+
+If you still want HQ Audio, back up the recognized Standard output first. Follow the [HQ Audio project's instructions and patcher releases](https://github.com/MusicTheorist/MOTHER-3-HQ-Audio), selecting its **fan-translation** input mode when appropriate, or use Mother International's language-specific HQ option where available.
+
+The HQ patcher can vary options such as sample rate. A language/version label or an HQ checkbox does **not** establish compatibility. There is no verified universal HQ preset documented for all sixteen identities: check that the final output matches the **HQ row for your language in our manifest**, including both CRC32 and SHA-256. Do not invent a preset, combine extra hacks, or assume the newest patcher produces the supported bytes. If the available patch/configuration cannot produce that identity, use Standard rather than bypassing validation. This is a compatibility check, not a recommendation to use HQ on Vita.
+
+### 4. Verify, rename and copy
+
+The final ROM must be an uncompressed **33,554,432-byte (32 MiB)** image. Compare its CRC32 with the table below and its SHA-256 with the matching `id`, `audio`, `crc32`, `sha256` and `size` fields in [the manifest](gpsp-native/rom_manifest.json). Standard and HQ have different checksums; for example, English 1.3a is `E73B0F7D` Standard or `789605CD` HQ.
+
+Rom Patcher JS displays CRC32 for a selected file. On Windows, SHA-256 is also available through PowerShell:
+
+```powershell
+Get-FileHash .\mother3.gba -Algorithm SHA256
+```
+
+If Python 3 is installed, this single command checks all three values on Windows, Linux or macOS:
+
+```sh
+python -c "import pathlib,zlib,hashlib;d=pathlib.Path('mother3.gba').read_bytes();print('Bytes:',len(d));print('CRC32:',format(zlib.crc32(d),'08X'));print('SHA256:',hashlib.sha256(d).hexdigest())"
+```
+
+Rename only the **verified patched output** to `mother3.gba`. Enable filename extensions if needed to avoid `mother3.gba.gba`; renaming a ZIP archive does not extract or patch it. Copy the ROM and your own `gba_bios.bin` into:
+
+```text
+ux0:data/mother3/mother3.gba
+ux0:data/mother3/gba_bios.bin
+```
+
+The BIOS must be 16 KiB with CRC32 `81977335`. Both Standard and HQ use the same `mother3.gba` filename. Keep your saves/settings in place and launch Mother 3.
+
+### Unsupported ROM troubleshooting
+
+- Recheck the exact translation revision, translator and Standard/HQ choice. Similar names and newer revisions can have different bytes.
+- Check the final size, CRC32 and SHA-256; compare against one complete manifest entry, not a mixture of Standard and HQ values. Renaming alone never changes compatibility.
+- Recreate the output from the patch's required clean input if its checksum differs. Avoid additional fixes, cheats or other patches unless the final identity still matches.
+- Confirm the file is extracted and named correctly, then recopy it to the Vita if the PC file matches but the device does not. Verify the BIOS separately.
+- If it still fails, provide the detected size/CRC32 and the `ROM id=` / `ROM validation=` lines from `ux0:data/mother3/gpsp-native.log`. Do not send a ROM, BIOS or save file. Supported identities and validation remain strict.
+
 ## Installation and upgrading
 
 1. Install `Mother-3-v2.3.vpk` with VitaShell. The ARM dynarec requires unsafe homebrew permission.
@@ -92,6 +160,8 @@ New installations and **Restore Defaults** use 100% Game Volume, Menu Music Volu
 **Sound > Fast-forward Audio** selects Accelerated or Muted. Accelerated is the default and plays faster, higher-pitched audio using filtered resampling adapted to achieved speed. Its separate volume defaults to 65% of normal game volume. Muted disables gameplay audio only during fast-forward. Ordinary gameplay audio and timing are unchanged. No mandatory overclocking is used.
 
 ## Auto-resume and saves
+
+Numbered manual loads ask **“Load this save state? Your current unsaved progress will be lost.”**, with **Cancel** selected first. **Load State > Confirm Before Loading**, below the five slots, defaults to On and remembers your choice. Successful manual loads return to the main quick menu with gameplay still paused; choose Resume when ready. Quick-load keeps its own confirmation, and auto-resume behaviour is unchanged.
 
 **System > Auto-resume** has three modes:
 

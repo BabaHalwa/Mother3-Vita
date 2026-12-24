@@ -1,5 +1,13 @@
 # Changelog
 
+## v2.3 hotfix — 2026-12-25
+
+- Add default-Cancel confirmation for all five numbered manual state loads and a persistent, default-On Confirm Before Loading toggle below the slots.
+- Return to the main quick menu after successful manual loads; preserve the selected slot when confirming by touch. Quick-load and auto-resume keep their existing behaviour.
+- Localize the new controls/dialog into all eight languages and migrate existing preferences without resetting them.
+- Add a beginner ROM Patching Guide with eight translation-project links, exact supported revisions, optional HQ configuration/checksum checks and troubleshooting.
+- Keep v2.3, APP_VER 02.30, title ID and save formats unchanged. The existing release's appended hotfix notes identify the new source commit; its corresponding-source archive also records it in SOURCE_REVISION.
+
 ## v2.3 — Christmas Edition 🎄
 
 ### HQ Audio compatibility and startup

@@ -36,6 +36,7 @@ struct Settings {
     std::uint8_t language=0; // Automatic ROM / eight manual language overrides.
     std::array<std::uint8_t,8> language_choices{}; // 0 unseen, 1 English, 2 native; shared by Standard/HQ.
     std::uint8_t confirmation_sound=0; // Original yes / Alternate confirm; append-only migration.
+    std::uint8_t confirm_before_loading=1; // Numbered manual states only; append-only migration.
     bool needs_language_choice(unsigned detected) const { return detected>0 && detected<8 && !language_choices[detected]; }
     unsigned interface_language(unsigned detected) const { return language?language:detected<8 && language_choices[detected]==1?1:0; }
     bool valid() const;
@@ -102,6 +103,7 @@ public:
     void cancel_touch();
     void open_page(Page next);
     void confirm_quick_load();
+    void manual_load_completed();
     bool ask_gpu_boost(int current,int recommended);
     int take_gpu_decision();
     void cancel_gpu_prompt();

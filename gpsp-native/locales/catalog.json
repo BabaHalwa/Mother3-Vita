@@ -2882,6 +2882,39 @@
     "ru": "Альтернативный"
   },
   {
+    "key": "confirm_before_loading",
+    "en": "Confirm Before Loading",
+    "es": "Confirmar antes de cargar",
+    "fr": "Confirmer avant chargement",
+    "de": "Vor dem Laden bestätigen",
+    "pt-BR": "Confirmar antes de carregar",
+    "it": "Conferma prima di caricare",
+    "pl": "Potwierdź przed wczytaniem",
+    "ru": "Подтверждать загрузку"
+  },
+  {
+    "key": "load_this_save_state",
+    "en": "Load this save state?",
+    "es": "¿Cargar este estado?",
+    "fr": "Charger cet état ?",
+    "de": "Diesen Spielstand laden?",
+    "pt-BR": "Carregar este estado?",
+    "it": "Caricare questo stato?",
+    "pl": "Wczytać ten stan?",
+    "ru": "Загрузить это состояние?"
+  },
+  {
+    "key": "manual_load_progress_warning",
+    "en": "Your current unsaved progress will be lost.",
+    "es": "Se perderá tu progreso actual sin guardar.",
+    "fr": "Votre progression actuelle non sauvegardée sera perdue.",
+    "de": "Dein aktueller, nicht gespeicherter Fortschritt geht verloren.",
+    "pt-BR": "Seu progresso atual não salvo será perdido.",
+    "it": "I progressi attuali non salvati andranno persi.",
+    "pl": "Bieżący niezapisany postęp zostanie utracony.",
+    "ru": "Текущий несохранённый прогресс будет потерян."
+  },
+  {
     "key": "continue_anyway",
     "en": "Continue Anyway",
     "es": "Continuar de todos modos",
